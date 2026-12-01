@@ -1,0 +1,41 @@
+# ============================================================
+# 智店副驾（SmartShop Copilot）开源仓库忽略清单
+# 严格拦截本地密码、华为云 AK/SK、AI/IDE 缓存与构建产物
+# ============================================================
+
+# 1. 本地私密配置与云凭证（严禁上传公开仓库）
+application-local.yml
+application-local.yaml
+application-local.properties
+.env
+.env.*
+!.env.cloud.example
+credentials*.csv
+*accesskey*.csv
+*secret*.csv
+*.pem
+*.key
+.auto-deploy/
+
+# 2. AI 工具与 IDE 本地缓存目录（不上传）
+.codeartsdoer/
+.security/
+.agent/
+.arts/
+.vscode/
+.idea/
+*.iml
+
+# 3. 后端构建产物与临时本地仓库
+backend/target/
+backend/mvnrepo/
+backend/src/main/resources/static/
+*.log
+
+# 4. 前端依赖与构建产物
+frontend/node_modules/
+frontend/dist/
+
+# 5. 操作系统临时文件
+.DS_Store
+Thumbs.db

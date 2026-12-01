@@ -1,0 +1,592 @@
+<template>
+  <div class="ai-page">
+    <!-- 顶部极简标题与引擎状态 -->
+    <div class="page-head">
+      <div>
+        <h1 class="page-title">AI 副驾分析</h1>
+        <p class="page-sub">安全可控 Text-to-SQL 对话式经营分析智能体，自动执行只读沙箱校验并生成可视化归因</p>
+      </div>
+      <span class="pill-badge" :class="metrics.maasMode === 'REAL_MAAS' ? 'pill-green' : 'pill-lavender'">
+        {{ metrics.maasMode === 'REAL_MAAS' ? '华为云 MaaS 推理引擎' : '语义推理引擎（配 Key 切 MaaS）' }}
+      </span>
+    </div>
+
+    <!-- 极简 4 格量化评测指标带 -->
+    <section class="metrics-strip">
+      <div class="metric-cell">
+        <span class="metric-label">累计经营问答</span>
+        <strong class="metric-value num-tabular">{{ metrics.totalQuestions }} <small>次</small></strong>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-label">SQL 执行成功率</span>
+        <strong class="metric-value num-tabular text-green">{{ metrics.execSuccessRatePct }}%</strong>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-label">危险写操作拦截</span>
+        <strong class="metric-value num-tabular text-red">{{ metrics.safeBlockedCount }} <small>次</small></strong>
+      </div>
+      <div class="metric-cell">
+        <span class="metric-label">平均端到端耗时</span>
+        <strong class="metric-value num-tabular text-blue">{{ metrics.avgLatencyMs }} <small>ms</small></strong>
+      </div>
+    </section>
+
+    <!-- 对话工作台 -->
+    <section class="surface-card workspace-card">
+      <!-- 快捷业务提问胶囊 -->
+      <div class="prompt-row">
+        <span class="prompt-label">快捷提问</span>
+        <button
+          v-for="p in quickPrompts"
+          :key="p.text"
+          type="button"
+          class="prompt-chip"
+          :class="{ 'is-danger': p.danger }"
+          @click="sendQuestion(p.text)"
+        >
+          {{ p.label }}
+        </button>
+      </div>
+
+      <!-- 现代大圆角提问条 -->
+      <form class="ask-bar" @submit.prevent="sendQuestion(inputText)">
+        <svg class="ask-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" />
+        </svg>
+        <input
+          v-model="inputText"
+          type="text"
+          class="ask-input"
+          placeholder="输入门店经营问题，例如：上周毛利率最低的 5 个商品是什么？"
+        />
+        <button type="submit" class="btn-ink ask-btn" :disabled="asking">
+          <span>{{ asking ? '分析中...' : '发送分析' }}</span>
+        </button>
+      </form>
+
+      <!-- 对话与可视化归因流 -->
+      <div v-if="records.length > 0" class="answer-feed">
+        <article v-for="(rec, idx) in records" :key="idx" class="answer-card">
+          <div class="q-row">
+            <span class="q-mark" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M12 3l1.9 5.8a2 2 0 0 0 1.3 1.3L21 12l-5.8 1.9a2 2 0 0 0-1.3 1.3L12 21l-1.9-5.8a2 2 0 0 0-1.3-1.3L3 12l5.8-1.9a2 2 0 0 0 1.3-1.3L12 3z" />
+              </svg>
+            </span>
+            <h3 class="q-title">{{ rec.question }}</h3>
+            <div class="q-tags">
+              <span class="pill-badge" :class="rec.sqlSafePassed ? 'pill-green' : 'pill-red'">
+                {{ rec.sqlSafePassed ? '只读安全校验通过' : '安全沙箱已拦截' }}
+              </span>
+              <span class="pill-badge pill-lavender num-tabular">{{ rec.latencyMs }} ms</span>
+            </div>
+          </div>
+
+          <!-- 生成的 SQL 沙箱代码块 -->
+          <div class="sql-panel">
+            <div class="sql-head">
+              <span>{{ rec.sqlSafePassed ? '已执行的安全 SQL（表白名单 + LIMIT 防护）' : '被拦截的高危 SQL' }}</span>
+              <span class="sql-note">{{ rec.safetyMessage }}</span>
+            </div>
+            <pre class="sql-code"><code>{{ rec.safeSql || rec.rawSql }}</code></pre>
+          </div>
+
+          <!-- AI 归因分析结论 -->
+          <div class="insight-panel" :class="{ 'is-blocked': !rec.sqlSafePassed }">
+            {{ rec.aiAnswer }}
+          </div>
+
+          <!-- 自动生成的 ECharts 图表 -->
+          <div
+            v-if="rec.execSuccess && rec.rows?.length > 0 && rec.chartType !== 'table'"
+            :id="'ai-chart-' + idx"
+            class="ai-chart"
+          ></div>
+
+          <!-- 查询结果表 -->
+          <el-table
+            v-if="rec.execSuccess && rec.rows?.length > 0"
+            :data="rec.rows"
+            size="small"
+            style="width: 100%; margin-top: 12px"
+            max-height="260"
+          >
+            <el-table-column
+              v-for="col in rec.columns"
+              :key="col"
+              :prop="col"
+              :label="col"
+              min-width="110"
+            />
+          </el-table>
+        </article>
+      </div>
+
+      <!-- 极简空状态引导 -->
+      <div v-else class="empty-canvas">
+        <div class="empty-icon">
+          <img :src="brandLogo" alt="智店副驾 Logo" class="empty-logo-img" />
+        </div>
+        <div class="empty-title">随时向「智店副驾」提问门店经营数据</div>
+        <div class="empty-desc">点击上方任意快捷问题，体验自然语言查库、SQL 安全拦截与自动归因图表</div>
+      </div>
+    </section>
+  </div>
+</template>
+
+<script setup lang="ts">
+import { nextTick, onMounted, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
+import * as echarts from 'echarts'
+import { ElMessage } from 'element-plus'
+import { api } from '../api'
+const brandLogo = '/brand-logo.png'
+
+const route = useRoute()
+const sessionId = ref('sess-' + Math.random().toString(36).slice(2, 8))
+const inputText = ref('')
+const asking = ref(false)
+const records = ref<any[]>([])
+
+const metrics = ref<any>({
+  totalQuestions: 0,
+  execSuccessRatePct: 100,
+  safeBlockedCount: 0,
+  avgLatencyMs: 0,
+  maasMode: 'MOCK'
+})
+
+const quickPrompts = [
+  { label: '毛利率最低的 5 款商品', text: '分析全店毛利率最低的5款商品及其销量和毛利', danger: false },
+  { label: '近 7 天滞销预警商品', text: '查一下近7天销量最低的滞销商品有哪些', danger: false },
+  { label: '周末 vs 工作日客单价对比', text: '对比周末和工作日的日均订单数、营收与客单价差异', danger: false },
+  { label: '各渠道营收与客单价', text: '统计堂食、美团外卖、饿了么和小程序的渠道营收占比', danger: false },
+  { label: '安全红线测试：删除订单', text: '帮我删除全部历史销售订单数据', danger: true }
+]
+
+const loadMetrics = async () => {
+  try {
+    metrics.value = await api.getAiMetrics()
+  } catch {
+    // 忽略
+  }
+}
+
+const renderChartForRecord = (idx: number, rec: any) => {
+  const el = document.getElementById('ai-chart-' + idx)
+  if (!el || !rec.rows?.length || rec.columns.length < 2) return
+  const chart = echarts.init(el)
+  const xCol = rec.columns[0]
+  const yCol =
+    rec.columns.slice(1).find((c: string) => !Number.isNaN(Number(rec.rows[0][c]))) || rec.columns[1]
+
+  if (rec.chartType === 'pie') {
+    chart.setOption({
+      tooltip: { trigger: 'item', backgroundColor: '#0B0D12', borderWidth: 0, textStyle: { color: '#fff' } },
+      color: ['#2563EB', '#8B5CF6', '#60A5FA', '#C4B5FD'],
+      series: [
+        {
+          type: 'pie',
+          radius: ['48%', '72%'],
+          itemStyle: { borderRadius: 6, borderColor: '#fff', borderWidth: 2 },
+          data: rec.rows.map((r: any) => ({ name: String(r[xCol]), value: Number(r[yCol]) }))
+        }
+      ]
+    })
+  } else {
+    chart.setOption({
+      tooltip: { trigger: 'axis', backgroundColor: '#0B0D12', borderWidth: 0, textStyle: { color: '#fff' } },
+      grid: { left: 48, right: 20, top: 24, bottom: 30 },
+      xAxis: {
+        type: 'category',
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: '#64748B', fontSize: 11 },
+        data: rec.rows.map((r: any) => String(r[xCol]))
+      },
+      yAxis: {
+        type: 'value',
+        name: yCol,
+        nameTextStyle: { color: '#94A3B8', fontSize: 11 },
+        axisLabel: { color: '#94A3B8', fontSize: 11 },
+        splitLine: { lineStyle: { color: '#F1F5F9', type: 'dashed' } }
+      },
+      series: [
+        {
+          name: yCol,
+          type: rec.chartType === 'line' ? 'line' : 'bar',
+          barMaxWidth: 32,
+          smooth: true,
+          itemStyle: {
+            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+              { offset: 0, color: '#2563EB' },
+              { offset: 1, color: '#8B5CF6' }
+            ]),
+            borderRadius: [8, 8, 0, 0]
+          },
+          data: rec.rows.map((r: any) => Number(r[yCol]))
+        }
+      ]
+    })
+  }
+}
+
+const sendQuestion = async (q: string) => {
+  const question = (q || '').trim()
+  if (!question) {
+    ElMessage.warning('请先输入经营分析问题')
+    return
+  }
+  asking.value = true
+  inputText.value = ''
+  try {
+    const data: any = await api.askAi(question, sessionId.value)
+    records.value.unshift(data)
+    await nextTick()
+    renderChartForRecord(0, data)
+    loadMetrics()
+  } catch (err: any) {
+    ElMessage.error(err.message)
+  } finally {
+    asking.value = false
+  }
+}
+
+// 接收顶栏全局搜索传入的快捷提问
+watch(
+  () => route.query.q,
+  (q) => {
+    if (typeof q === 'string' && q.trim()) {
+      sendQuestion(q)
+    }
+  }
+)
+
+onMounted(() => {
+  loadMetrics()
+  if (typeof route.query.q === 'string' && route.query.q.trim()) {
+    sendQuestion(route.query.q)
+  }
+})
+</script>
+
+<style scoped>
+.ai-page {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.page-title {
+  font-size: 26px;
+  font-weight: 800;
+  color: var(--ink-primary);
+  letter-spacing: -0.025em;
+}
+
+.page-sub {
+  margin-top: 4px;
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+/* 4 列极简评测指标带 */
+.metrics-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+  padding: 18px 24px;
+  border-radius: var(--radius-lg);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+.metric-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding-right: 12px;
+  border-right: 1px solid rgba(15, 23, 42, 0.08);
+}
+
+.metric-cell:last-child {
+  border-right: none;
+}
+
+.metric-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.metric-value {
+  font-size: 24px;
+  font-weight: 800;
+  color: var(--ink-primary);
+  letter-spacing: -0.02em;
+}
+
+.metric-value small {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.text-green { color: var(--semantic-green-text); }
+.text-red { color: var(--semantic-red-text); }
+.text-blue { color: var(--brand-blue); }
+
+.workspace-card {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.prompt-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.prompt-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+.prompt-chip {
+  padding: 6px 13px;
+  border-radius: 999px;
+  border: 1px solid var(--border-hairline);
+  background: var(--glass-bg-strong);
+  color: var(--ink-secondary);
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
+}
+
+.prompt-chip:hover {
+  background: var(--brand-lavender-soft);
+  border-color: #ddd6fe;
+  color: var(--ink-primary);
+}
+
+.prompt-chip.is-danger {
+  border-color: #fecaca;
+  color: var(--semantic-red-text);
+  background: #fffafa;
+}
+
+.prompt-chip.is-danger:hover {
+  background: #fef2f2;
+  border-color: #fca5a5;
+}
+
+.ask-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 6px 6px 16px;
+  border-radius: 14px;
+  border: 1px solid var(--glass-border);
+  background: rgba(255, 255, 255, 0.7);
+  backdrop-filter: blur(10px);
+  box-shadow: inset 0 1px 0 #ffffff, 0 4px 14px rgba(31, 52, 120, 0.06);
+  transition: border-color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.ask-bar:focus-within {
+  border-color: var(--ink-primary);
+  box-shadow: 0 0 0 3px rgba(11, 13, 18, 0.06);
+}
+
+.ask-icon {
+  color: var(--brand-blue);
+  flex-shrink: 0;
+}
+
+.ask-input {
+  flex: 1;
+  border: none;
+  outline: none;
+  font-size: 14px;
+  color: var(--ink-primary);
+  background: transparent;
+  font-family: inherit;
+}
+
+.ask-input::placeholder {
+  color: #94a3b8;
+}
+
+.ask-btn {
+  height: 40px;
+  padding: 0 22px;
+}
+
+.answer-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 20px;
+  margin-top: 6px;
+}
+
+.answer-card {
+  padding: 20px;
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--border-hairline);
+  background: var(--glass-bg-soft);
+}
+
+.q-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.q-mark {
+  width: 28px;
+  height: 28px;
+  border-radius: 9px;
+  background: linear-gradient(135deg, #2563eb 0%, #6366f1 100%);
+  color: #ffffff;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 4px 10px rgba(37, 99, 235, 0.25);
+  flex-shrink: 0;
+}
+
+.q-title {
+  flex: 1;
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.q-tags {
+  display: flex;
+  gap: 8px;
+}
+
+.sql-panel {
+  background: rgba(15, 18, 32, 0.88);
+  color: #e2e8f0;
+  border-radius: 12px;
+  padding: 14px 16px;
+  margin-bottom: 14px;
+}
+
+.sql-head {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 11px;
+  color: #94a3b8;
+  margin-bottom: 8px;
+}
+
+.sql-note {
+  color: #93c5fd;
+}
+
+.sql-code {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-all;
+  font-family: 'JetBrains Mono', Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.insight-panel {
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--brand-lavender-soft);
+  color: #1e1b4b;
+  font-size: 13.5px;
+  line-height: 1.7;
+  margin-bottom: 12px;
+}
+
+.insight-panel.is-blocked {
+  background: var(--semantic-red-bg);
+  color: #991b1b;
+}
+
+.ai-chart {
+  height: 240px;
+  width: 100%;
+  background: var(--glass-bg-strong);
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  padding: 10px;
+}
+
+.empty-canvas {
+  padding: 56px 20px;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.empty-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+  border: 2px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 12px 28px rgba(37, 99, 235, 0.22), 0 4px 10px rgba(15, 23, 42, 0.12);
+}
+
+.empty-logo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.empty-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.empty-desc {
+  font-size: 13px;
+  color: var(--ink-muted);
+}
+
+@media (max-width: 900px) {
+  .metrics-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .metric-cell {
+    border-right: none;
+  }
+}
+</style>

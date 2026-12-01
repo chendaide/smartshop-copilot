@@ -1,0 +1,107 @@
+# ============================================================
+# 智店副驾 · 后端应用配置文件
+# 说明：所有可变配置均通过 ${环境变量:默认值} 占位符注入，
+#       支持同一构建产物在本地 MySQL/Redis 与华为云 RDS/Redis/MaaS 之间
+#       通过环境变量一键切换，无需重新编译打包。
+# ============================================================
+
+server:
+  # 服务端口，可通过环境变量 SERVER_PORT 覆盖
+  port: ${SERVER_PORT:8080}
+
+spring:
+  application:
+    name: smart-shop-copilot-backend
+  # 自动加载本地开发专属覆盖配置（已在 .gitignore 中忽略，开源与上云环境缺失时自动跳过）
+  config:
+    import: optional:classpath:application-local.yml
+
+  # ----------------------------------------------------------
+  # 数据源配置（必选）：本地 MySQL / 华为云 RDS 一键切换
+  # 相关环境变量：DB_HOST / DB_PORT / DB_NAME / DB_USERNAME / DB_PASSWORD
+  # 连接参数：utf8 编码、关闭 SSL、允许公钥检索、东八区时区、连接与读取超时
+  # ----------------------------------------------------------
+  datasource:
+    url: jdbc:mysql://${DB_HOST:localhost}:${DB_PORT:3306}/${DB_NAME:smart_shop_copilot}?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=Asia/Shanghai&connectTimeout=5000&socketTimeout=60000
+    username: ${DB_USERNAME:root}
+    password: ${DB_PASSWORD:root}
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    hikari:
+      # 连接池参数：本地开发足够，华为云 RDS 可按实例规格调整
+      maximum-pool-size: 10
+      minimum-idle: 1
+      connection-timeout: 5000
+
+  # ----------------------------------------------------------
+  # Redis 配置（可选）：本地 Redis / 华为云 Redis 一键切换
+  # 相关环境变量：REDIS_HOST / REDIS_PORT / REDIS_PASSWORD / REDIS_TIMEOUT_MS
+  # 注意：是否真正启用 Redis 由 smartshop.redis.enabled 开关控制，
+  #       开关关闭时应用不发起任何 Redis 连接（Lettuce 惰性连接，启动期零触碰）
+  # ----------------------------------------------------------
+  data:
+    redis:
+      host: ${REDIS_HOST:localhost}
+      port: ${REDIS_PORT:6379}
+      password: ${REDIS_PASSWORD:}
+      timeout: ${REDIS_TIMEOUT_MS:2000}
+      lettuce:
+        pool:
+          max-active: 8
+          max-idle: 8
+          min-idle: 0
+
+# ----------------------------------------------------------
+# 智店副驾自定义配置命名空间
+# ----------------------------------------------------------
+smartshop:
+  redis:
+    # Redis 降级总开关：默认 false（本地零依赖启动，直查数据库）；
+    # 环境变量 SMARTSHOP_REDIS_ENABLED=true 时启用 Redis，不可达则自动降级为直查数据库
+    enabled: ${SMARTSHOP_REDIS_ENABLED:false}
+  maas:
+    # 华为云 MaaS API Key：为空时进入演示 Mock 模式；配置后为真实 MaaS 模式（本阶段仅标记不调用）
+    api-key: ${MAAS_API_KEY:}
+    # OpenAI 兼容的 MaaS 接入点地址（以控制台实际下发为准）
+    endpoint: ${MAAS_ENDPOINT:https://api.modelarts-maas.com/v1/chat/completions}
+    # 推理模型名称
+    model: ${MAAS_MODEL:DeepSeek-V3}
+    # 调用超时时间（毫秒）
+    timeout: ${MAAS_TIMEOUT_MS:30000}
+  jwt:
+    # JWT 签名密钥（生产环境务必通过 JWT_SECRET 环境变量覆盖）
+    secret: ${JWT_SECRET:smartshop-copilot-dev-jwt-secret-key-2026-huawei-ict}
+    # Token 有效期（天）
+    expire-days: ${JWT_EXPIRE_DAYS:7}
+
+# ----------------------------------------------------------
+# Actuator 健康检查配置
+# 禁用 Redis 健康检查：避免 Redis 未启用或不可达时 /actuator/health 整体 DOWN
+# 最小暴露原则：仅暴露 health、info
+# ----------------------------------------------------------
+management:
+  health:
+    redis:
+      enabled: false
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+
+# ----------------------------------------------------------
+# MyBatis-Plus 配置
+# ----------------------------------------------------------
+mybatis-plus:
+  global-config:
+    banner: false
+  # XML Mapper 位置（为阶段 2~4 预留）
+  mapper-locations: classpath*:/mapper/**/*.xml
+  configuration:
+    # SQL 日志走 Slf4j，调试时可将 com.smartshop 日志级别调为 DEBUG 查看
+    log-impl: org.apache.ibatis.logging.slf4j.Slf4jImpl
+
+# ----------------------------------------------------------
+# 日志级别配置
+# ----------------------------------------------------------
+logging:
+  level:
+    com.smartshop: INFO

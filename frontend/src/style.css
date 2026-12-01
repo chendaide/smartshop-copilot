@@ -1,0 +1,461 @@
+/* 智店副驾 · 浅色毛玻璃（Glassmorphism）设计系统
+   依据 ui-ux-pro-max：backdrop blur 10-20px、半透明白、1px 亮边、炫彩背景、文字对比度 ≥ 4.5:1
+   浅色模式下玻璃卡片使用 ≥ 60% 白色不透明度，保证可读性 */
+:root {
+  /* 背景与表面色 */
+  --bg-base: #eef2fb;
+  --bg-canvas: rgba(255, 255, 255, 0.62);
+  --bg-subtle: rgba(255, 255, 255, 0.5);
+  --bg-hover: rgba(255, 255, 255, 0.75);
+
+  /* 玻璃材质令牌 */
+  --glass-bg: rgba(255, 255, 255, 0.58);
+  --glass-bg-strong: rgba(255, 255, 255, 0.78);
+  --glass-bg-soft: rgba(255, 255, 255, 0.38);
+  --glass-border: rgba(255, 255, 255, 0.75);
+  --glass-border-soft: rgba(255, 255, 255, 0.5);
+  --glass-blur: blur(20px) saturate(170%);
+  --glass-blur-soft: blur(12px) saturate(150%);
+  --glass-shadow: 0 8px 32px rgba(31, 52, 120, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  --glass-shadow-hover: 0 14px 40px rgba(37, 99, 235, 0.13), inset 0 1px 0 rgba(255, 255, 255, 0.95);
+
+  /* 文字色（深墨色保证在玻璃上的对比度） */
+  --ink-primary: #0b1020;
+  --ink-secondary: #3f4a5e;
+  --ink-muted: #6b7489;
+
+  /* 品牌色 */
+  --brand-blue: #2563eb;
+  --brand-blue-vivid: #1d4ed8;
+  --brand-blue-soft: rgba(219, 234, 254, 0.7);
+  --brand-lavender: #8b5cf6;
+  --brand-lavender-light: #c4b5fd;
+  --brand-lavender-soft: rgba(237, 233, 254, 0.75);
+
+  /* 语义色 */
+  --semantic-green-bg: rgba(220, 252, 231, 0.85);
+  --semantic-green-text: #15803d;
+  --semantic-amber-bg: rgba(254, 243, 199, 0.85);
+  --semantic-amber-text: #b45309;
+  --semantic-red: #ef4444;
+  --semantic-red-bg: rgba(254, 226, 226, 0.7);
+  --semantic-red-text: #dc2626;
+
+  /* 线条与圆角 */
+  --border-hairline: rgba(15, 23, 42, 0.07);
+  --border-subtle: rgba(15, 23, 42, 0.12);
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 18px;
+  --radius-xl: 22px;
+
+  --shadow-soft: var(--glass-shadow);
+  --shadow-hover: var(--glass-shadow-hover);
+
+  /* Element Plus 主题变量覆写 */
+  --el-color-primary: #2563eb;
+  --el-color-primary-light-3: #60a5fa;
+  --el-color-primary-light-9: #eff6ff;
+  --el-color-success: #16a34a;
+  --el-color-warning: #d97706;
+  --el-color-danger: #ef4444;
+  --el-border-color: rgba(15, 23, 42, 0.1);
+  --el-border-color-light: rgba(15, 23, 42, 0.07);
+  --el-border-color-lighter: rgba(15, 23, 42, 0.05);
+  --el-text-color-primary: #0b1020;
+  --el-text-color-regular: #334155;
+  --el-text-color-secondary: #64748b;
+  --el-fill-color-blank: rgba(255, 255, 255, 0.7);
+  --el-bg-color: rgba(255, 255, 255, 0.82);
+  --el-bg-color-overlay: rgba(255, 255, 255, 0.86);
+  --el-mask-color: rgba(238, 242, 251, 0.55);
+  --el-border-radius-base: 10px;
+  --el-font-family: 'Plus Jakarta Sans', 'Inter', 'PingFang SC', 'Microsoft YaHei', -apple-system, sans-serif;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  font-family: var(--el-font-family);
+  background-color: var(--bg-base);
+  color: var(--ink-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* 等宽数字，防止数据刷新抖动 */
+.num-tabular {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: 'tnum' 1;
+}
+
+/* 通用玻璃材质工具类 */
+.glass {
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+/* 墨黑高对比主按钮（带玻璃高光） */
+.btn-ink {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 18px;
+  border-radius: 11px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: linear-gradient(180deg, #1c2233 0%, #0b1020 100%);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  cursor: pointer;
+  text-decoration: none;
+  box-shadow: 0 6px 18px rgba(11, 16, 32, 0.22), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition: box-shadow 0.2s ease, opacity 0.2s ease, background 0.2s ease;
+}
+
+.btn-ink:hover:not(:disabled) {
+  background: linear-gradient(180deg, #262e44 0%, #121829 100%);
+  box-shadow: 0 10px 26px rgba(11, 16, 32, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.btn-ink:focus-visible,
+.btn-ghost:focus-visible {
+  outline: 2px solid var(--brand-blue);
+  outline-offset: 2px;
+}
+
+.btn-ink:disabled {
+  opacity: 0.48;
+  cursor: not-allowed;
+}
+
+/* 玻璃描边次按钮 */
+.btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 36px;
+  padding: 0 14px;
+  border-radius: 11px;
+  border: 1px solid var(--glass-border);
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur-soft);
+  -webkit-backdrop-filter: var(--glass-blur-soft);
+  color: var(--ink-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  text-decoration: none;
+  box-shadow: 0 2px 8px rgba(31, 52, 120, 0.05), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  transition: background-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.btn-ghost:hover:not(:disabled) {
+  background: var(--glass-bg-strong);
+  box-shadow: 0 6px 16px rgba(31, 52, 120, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+/* 毛玻璃主卡片 */
+.surface-card {
+  position: relative;
+  background: var(--glass-bg);
+  backdrop-filter: var(--glass-blur);
+  -webkit-backdrop-filter: var(--glass-blur);
+  border-radius: var(--radius-lg);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+  padding: 22px 24px;
+  transition: box-shadow 0.25s ease, background-color 0.25s ease;
+}
+
+.surface-card:hover {
+  box-shadow: var(--glass-shadow-hover);
+}
+
+.surface-muted {
+  background: var(--glass-bg-soft);
+  backdrop-filter: var(--glass-blur-soft);
+  -webkit-backdrop-filter: var(--glass-blur-soft);
+  border: 1px solid var(--glass-border-soft);
+  border-radius: var(--radius-lg);
+  padding: 20px 22px;
+}
+
+/* 通用区块标题 */
+.block-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.block-title {
+  font-size: 16px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  letter-spacing: -0.01em;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.block-subtitle {
+  font-size: 13px;
+  color: var(--ink-muted);
+  font-weight: 500;
+}
+
+.link-action {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--brand-blue);
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  text-decoration: none;
+  transition: opacity 0.18s ease;
+}
+
+.link-action:hover {
+  opacity: 0.75;
+}
+
+/* 半透明状态胶囊 */
+.pill-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+  border: 1px solid rgba(255, 255, 255, 0.6);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.pill-green {
+  background: var(--semantic-green-bg);
+  color: var(--semantic-green-text);
+}
+
+.pill-lavender {
+  background: var(--brand-lavender-soft);
+  color: #5b21b6;
+}
+
+.pill-blue {
+  background: var(--brand-blue-soft);
+  color: var(--brand-blue-vivid);
+}
+
+.pill-red {
+  background: var(--semantic-red-bg);
+  color: var(--semantic-red-text);
+}
+
+.pill-amber {
+  background: var(--semantic-amber-bg);
+  color: var(--semantic-amber-text);
+}
+
+/* 4 列 KPI 网格 */
+.kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 16px;
+}
+
+@media (max-width: 1180px) {
+  .kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .kpi-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ===== Element Plus 玻璃化覆写 ===== */
+.el-table,
+.el-table tr,
+.el-table th.el-table__cell,
+.el-table td.el-table__cell,
+.el-table__body-wrapper,
+.el-table__header-wrapper,
+.el-table__inner-wrapper {
+  background-color: transparent !important;
+}
+
+.el-table {
+  --el-table-border-color: var(--border-hairline);
+  --el-table-header-bg-color: transparent;
+  --el-table-header-text-color: var(--ink-muted);
+  --el-table-row-hover-bg-color: rgba(255, 255, 255, 0.6);
+  --el-table-text-color: var(--ink-primary);
+  --el-table-bg-color: transparent;
+  --el-table-tr-bg-color: transparent;
+  font-size: 13px;
+}
+
+.el-table th.el-table__cell {
+  font-weight: 500;
+  font-size: 12px;
+  border-bottom: 1px solid var(--border-hairline) !important;
+  padding: 12px 0;
+}
+
+.el-table td.el-table__cell {
+  border-bottom: 1px solid rgba(15, 23, 42, 0.05) !important;
+  padding: 13px 0;
+}
+
+.el-table--border::after,
+.el-table--border::before,
+.el-table__inner-wrapper::before {
+  display: none;
+}
+
+.el-input__wrapper,
+.el-select__wrapper,
+.el-input-number,
+.el-date-editor.el-input__wrapper {
+  background-color: rgba(255, 255, 255, 0.66) !important;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.8) inset, 0 1px 3px rgba(31, 52, 120, 0.06) !important;
+  border-radius: 10px !important;
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  transition: box-shadow 0.18s ease, background-color 0.18s ease !important;
+}
+
+.el-input__wrapper:hover,
+.el-select__wrapper:hover {
+  background-color: rgba(255, 255, 255, 0.82) !important;
+}
+
+.el-input__wrapper.is-focus,
+.el-select__wrapper.is-focused {
+  background-color: rgba(255, 255, 255, 0.9) !important;
+  box-shadow: 0 0 0 1.5px var(--brand-blue) inset, 0 0 0 4px rgba(37, 99, 235, 0.1) !important;
+}
+
+.el-input-number__decrease,
+.el-input-number__increase {
+  background: transparent !important;
+}
+
+/* 下拉、日期面板、抽屉玻璃化 */
+.el-popper.is-light,
+.el-select__popper.el-popper,
+.el-picker__popper.el-popper {
+  background: rgba(255, 255, 255, 0.82) !important;
+  backdrop-filter: blur(20px) saturate(170%);
+  -webkit-backdrop-filter: blur(20px) saturate(170%);
+  border: 1px solid rgba(255, 255, 255, 0.8) !important;
+  border-radius: 14px !important;
+  box-shadow: 0 16px 40px rgba(31, 52, 120, 0.14) !important;
+}
+
+.el-select-dropdown__item.is-hovering,
+.el-select-dropdown__item:hover {
+  background: var(--brand-lavender-soft) !important;
+}
+
+.el-drawer {
+  background: rgba(255, 255, 255, 0.78) !important;
+  backdrop-filter: blur(24px) saturate(170%);
+  -webkit-backdrop-filter: blur(24px) saturate(170%);
+  border-left: 1px solid rgba(255, 255, 255, 0.8);
+}
+
+.el-overlay {
+  background-color: rgba(15, 23, 42, 0.18) !important;
+  backdrop-filter: blur(3px);
+  -webkit-backdrop-filter: blur(3px);
+}
+
+.el-drawer__header {
+  margin-bottom: 12px !important;
+  padding: 20px 24px 12px !important;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.el-loading-mask {
+  background-color: rgba(238, 242, 251, 0.45) !important;
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  border-radius: inherit;
+}
+
+.el-message {
+  background: rgba(255, 255, 255, 0.85) !important;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border: 1px solid rgba(255, 255, 255, 0.8) !important;
+  box-shadow: 0 10px 30px rgba(31, 52, 120, 0.12) !important;
+}
+
+.el-switch__core {
+  border-color: rgba(15, 23, 42, 0.12) !important;
+}
+
+/* 滚动条 */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.25);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.4);
+}
+
+/* 不支持 backdrop-filter 的浏览器降级为高不透明白，保证可读 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  .surface-card,
+  .glass {
+    background: rgba(255, 255, 255, 0.94);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
