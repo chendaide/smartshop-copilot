@@ -33,8 +33,11 @@ public class SysUser {
     /** 电子邮箱。 */
     private String email;
 
-    /** 门店角色/职位（默认“门店老板”）。 */
+    /** 门店角色/职位展示头衔（默认“门店老板”）。 */
     private String role;
+
+    /** RBAC 权限角色编码（ADMIN 平台管理员 / OWNER 门店主理人）。 */
+    private String roleCode;
 
     /** 头像标识键。 */
     private String avatarKey;
@@ -44,6 +47,9 @@ public class SysUser {
 
     /** 状态（1正常 0禁用）。 */
     private Integer status;
+
+    /** 会话令牌版本号（每次重置或修改密码时自增，用于立即撤销历史 JWT 会话）。 */
+    private Integer tokenVersion;
 
     /** 创建时间。 */
     private LocalDateTime createdAt;

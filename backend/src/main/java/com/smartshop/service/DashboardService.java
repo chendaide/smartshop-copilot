@@ -14,9 +14,12 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 模块 1：经营诊断看板与异常感知核心服务（多门店隔离版）。
@@ -25,10 +28,15 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class DashboardService {
 
+    private static final String ALERT_TYPE_LOW_MARGIN = "低毛利预警";
+
     private final SalesOrderMapper salesOrderMapper;
     private final StoreProductMapper storeProductMapper;
     private final AnomalyAlertMapper anomalyAlertMapper;
     private final CacheSupportService cacheSupportService;
+
+    /** 记录每个门店每个告警日期最近一次扫描使用的低毛利阈值，阈值变更时自动重算低毛利预警。 */
+    private final Map<String, Double> scannedMarginThresholdMap = new ConcurrentHashMap<>();
 
     /**
      * 获取当前门店的经营诊断总览数据（集成按门店隔离的 Redis 缓存与耗时统计）。
@@ -136,8 +144,19 @@ public class DashboardService {
         LocalDate weekStart = maxDate.minusDays(6L);
         LocalDate prevWeekStart = maxDate.minusDays(13L);
         LocalDate prevWeekEnd = maxDate.minusDays(7L);
+        String thresholdKey = storeId + ":" + maxDate;
 
+        Map<String, Integer> resolvedKeyCounts = new LinkedHashMap<>();
         if (forceRescan) {
+            List<AnomalyAlert> beforeRescan = anomalyAlertMapper.selectList(
+                    new LambdaQueryWrapper<AnomalyAlert>()
+                            .eq(AnomalyAlert::getStoreId, storeId)
+                            .eq(AnomalyAlert::getAlertDate, maxDate));
+            for (AnomalyAlert old : beforeRescan) {
+                if (Integer.valueOf(1).equals(old.getStatus())) {
+                    resolvedKeyCounts.merge(old.getAlertType() + "|" + old.getTargetName(), 1, Integer::sum);
+                }
+            }
             anomalyAlertMapper.delete(new LambdaQueryWrapper<AnomalyAlert>()
                     .eq(AnomalyAlert::getStoreId, storeId)
                     .eq(AnomalyAlert::getAlertDate, maxDate));
@@ -162,17 +181,7 @@ public class DashboardService {
                 long qty = toLong(row.get("totalQuantity"));
 
                 if (margin.compareTo(BigDecimal.valueOf(marginThreshold)) < 0) {
-                    AnomalyAlert alert = new AnomalyAlert();
-                    alert.setStoreId(storeId);
-                    alert.setAlertDate(maxDate);
-                    alert.setAlertType("低毛利预警");
-                    alert.setSeverity("HIGH");
-                    alert.setTargetName(name);
-                    alert.setDescription(String.format("近 7 日「%s」毛利率仅 %.1f%%（低于设定警戒红线 %.0f%%），销量 %d 份，存在“卖得多赚得少”风险。",
-                            name, margin.doubleValue(), marginThreshold, qty));
-                    alert.setAiSuggestion("建议优化原料采购规格、适度微调单价，或改为高毛利组合套餐销售，将综合毛利率拉升至 38% 以上。");
-                    alert.setStatus(0);
-                    generated.add(alert);
+                    generated.add(buildLowMarginAlert(storeId, maxDate, name, margin, marginThreshold, qty));
                 }
 
                 if (qty <= Math.max(6L, Math.round(avgQty * 0.25))) {
@@ -227,7 +236,21 @@ public class DashboardService {
             generated.add(channelAlert);
 
             for (AnomalyAlert item : generated) {
+                String k = item.getAlertType() + "|" + item.getTargetName();
+                int remain = resolvedKeyCounts.getOrDefault(k, 0);
+                if (remain > 0) {
+                    item.setStatus(1);
+                    resolvedKeyCounts.put(k, remain - 1);
+                }
                 anomalyAlertMapper.insert(item);
+            }
+            scannedMarginThresholdMap.put(thresholdKey, marginThreshold);
+        } else {
+            // 若毛利警戒阈值发生变化，仅刷新当天低毛利预警，避免返回按旧阈值生成的过期告警
+            Double lastThreshold = scannedMarginThresholdMap.get(thresholdKey);
+            if (lastThreshold == null || Math.abs(lastThreshold - marginThreshold) > 1e-6) {
+                refreshLowMarginAlerts(storeId, maxDate, weekStart, marginThreshold);
+                scannedMarginThresholdMap.put(thresholdKey, marginThreshold);
             }
         }
 
@@ -239,6 +262,60 @@ public class DashboardService {
                         .orderByDesc(AnomalyAlert::getId)
                         .last("LIMIT 20")
         );
+    }
+
+    /**
+     * 按最新毛利阈值重新计算并替换当前门店当天的低毛利预警记录，同时保留已处理（status=1）状态。
+     */
+    private void refreshLowMarginAlerts(Long storeId, LocalDate maxDate, LocalDate weekStart, double marginThreshold) {
+        List<AnomalyAlert> existingLowMargins = anomalyAlertMapper.selectList(
+                new LambdaQueryWrapper<AnomalyAlert>()
+                        .eq(AnomalyAlert::getStoreId, storeId)
+                        .eq(AnomalyAlert::getAlertDate, maxDate)
+                        .eq(AnomalyAlert::getAlertType, ALERT_TYPE_LOW_MARGIN)
+        );
+        Map<String, Integer> resolvedTargetCounts = new LinkedHashMap<>();
+        for (AnomalyAlert item : existingLowMargins) {
+            if (Integer.valueOf(1).equals(item.getStatus()) && item.getTargetName() != null) {
+                resolvedTargetCounts.merge(item.getTargetName(), 1, Integer::sum);
+            }
+        }
+
+        anomalyAlertMapper.delete(new LambdaQueryWrapper<AnomalyAlert>()
+                .eq(AnomalyAlert::getStoreId, storeId)
+                .eq(AnomalyAlert::getAlertDate, maxDate)
+                .eq(AnomalyAlert::getAlertType, ALERT_TYPE_LOW_MARGIN));
+
+        List<Map<String, Object>> weekSkus = salesOrderMapper.selectSkuMatrix(storeId, weekStart, maxDate);
+        for (Map<String, Object> row : weekSkus) {
+            String name = String.valueOf(row.get("productName"));
+            BigDecimal margin = toDecimal(row.get("grossMarginPct"));
+            long qty = toLong(row.get("totalQuantity"));
+            if (margin.compareTo(BigDecimal.valueOf(marginThreshold)) < 0) {
+                AnomalyAlert alert = buildLowMarginAlert(storeId, maxDate, name, margin, marginThreshold, qty);
+                int remain = resolvedTargetCounts.getOrDefault(name, 0);
+                if (remain > 0) {
+                    alert.setStatus(1);
+                    resolvedTargetCounts.put(name, remain - 1);
+                }
+                anomalyAlertMapper.insert(alert);
+            }
+        }
+    }
+
+    private AnomalyAlert buildLowMarginAlert(
+            Long storeId, LocalDate alertDate, String name, BigDecimal margin, double marginThreshold, long qty) {
+        AnomalyAlert alert = new AnomalyAlert();
+        alert.setStoreId(storeId);
+        alert.setAlertDate(alertDate);
+        alert.setAlertType(ALERT_TYPE_LOW_MARGIN);
+        alert.setSeverity("HIGH");
+        alert.setTargetName(name);
+        alert.setDescription(String.format("近 7 日「%s」毛利率仅 %.1f%%（低于设定警戒红线 %.0f%%），销量 %d 份，存在“卖得多赚得少”风险。",
+                name, margin.doubleValue(), marginThreshold, qty));
+        alert.setAiSuggestion("建议优化原料采购规格、适度微调单价，或改为高毛利组合套餐销售，将综合毛利率拉升至 38% 以上。");
+        alert.setStatus(0);
+        return alert;
     }
 
     /**

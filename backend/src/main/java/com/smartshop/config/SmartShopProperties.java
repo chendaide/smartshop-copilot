@@ -27,6 +27,26 @@ public class SmartShopProperties {
     /** JWT 认证配置组。 */
     private Jwt jwt = new Jwt();
 
+    /** 平台超级管理员显式引导配置组（默认关闭，禁止使用源码公开固定密码）。 */
+    private Admin admin = new Admin();
+
+    /**
+     * 平台超级管理员显式引导配置组。
+     */
+    @Getter
+    @Setter
+    public static class Admin {
+
+        /** 是否在启动期显式初始化平台超级管理员（默认 false，必须显式开启并提供独立强口令）。 */
+        private boolean bootstrapEnabled = false;
+
+        /** 引导初始化的管理员用户名（默认 admin，绝不对已存在的同名普通账号自动提权）。 */
+        private String username = "admin";
+
+        /** 引导初始化的管理员独立强密码（必须通过环境变量 ADMIN_BOOTSTRAP_PASSWORD 注入）。 */
+        private String password = "";
+    }
+
     /**
      * JWT 认证配置组。
      */
@@ -34,8 +54,8 @@ public class SmartShopProperties {
     @Setter
     public static class Jwt {
 
-        /** JWT HS256 签名密钥（可通过环境变量 JWT_SECRET 覆盖）。 */
-        private String secret = "smartshop-copilot-dev-jwt-secret-key-2026-huawei-ict";
+        /** JWT HS256 签名密钥（生产环境必须通过环境变量 JWT_SECRET 注入至少 32 字节强密钥）。 */
+        private String secret = "";
 
         /** Token 有效天数（默认 7 天）。 */
         private int expireDays = 7;

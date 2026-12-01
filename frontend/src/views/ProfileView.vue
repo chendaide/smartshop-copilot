@@ -247,12 +247,13 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import {
   authState,
+  clearAuthSession,
   setCurrentStore,
   setStoresCache,
   updateUserProfileCache,
@@ -359,7 +360,9 @@ const handleChangePassword = async () => {
     pwdForm.oldPassword = ''
     pwdForm.newPassword = ''
     pwdForm.confirmPassword = ''
-    ElMessage.success('登录密码修改成功')
+    ElMessage.success('登录密码修改成功，旧登录会话已撤销，请使用新密码重新登录')
+    clearAuthSession()
+    router.replace('/login')
   } catch (err: any) {
     ElMessage.error(err.message)
   } finally {
@@ -440,14 +443,28 @@ const handleDeleteStore = async (store: StoreItem) => {
   }
 }
 
-onMounted(() => {
+const applyRouteQuery = () => {
   if (route.query.tab === 'profile') activeTab.value = 'profile'
   else if (route.query.tab === 'security') activeTab.value = 'security'
   else activeTab.value = 'stores'
-  loadAll()
+
   if (route.query.action === 'new-store') {
     openCreateStore()
+    // 清除一次性 action 查询参数，确保在个人中心页重复点击“+ 新建门店”时每次都能触发
+    router.replace({ path: '/profile', query: { tab: 'stores' } })
   }
+}
+
+watch(
+  () => [route.query.tab, route.query.action],
+  () => {
+    applyRouteQuery()
+  }
+)
+
+onMounted(() => {
+  applyRouteQuery()
+  loadAll()
 })
 </script>
 

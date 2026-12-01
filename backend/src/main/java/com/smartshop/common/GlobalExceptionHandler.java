@@ -17,6 +17,12 @@ public class GlobalExceptionHandler {
         return ApiResponse.fail(400, ex.getMessage());
     }
 
+    @ExceptionHandler(IllegalStateException.class)
+    public ApiResponse<Void> handleIllegalState(IllegalStateException ex) {
+        log.warn("业务上下文状态异常: {}", ex.getMessage());
+        return ApiResponse.fail(403, ex.getMessage());
+    }
+
     @ExceptionHandler(Exception.class)
     public ApiResponse<Void> handleException(Exception ex) {
         log.error("服务内部异常", ex);

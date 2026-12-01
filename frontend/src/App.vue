@@ -48,15 +48,19 @@
         >
           <span class="nav-icon" aria-hidden="true" v-html="item.svg"></span>
           <span class="nav-text">{{ item.label }}</span>
-          <span v-if="item.path === '/dashboard' && alertCount > 0" class="nav-badge num-tabular">
-            {{ alertCount }}
+          <span v-if="item.path === '/dashboard' && authState.alertCount > 0" class="nav-badge num-tabular">
+            {{ authState.alertCount }}
           </span>
         </router-link>
       </nav>
 
       <!-- 底部云底座健康度 + 多门店快速切换卡 -->
       <div class="sidebar-footer">
-        <div class="cloud-widget" @click="refreshStatus(true)" title="点击刷新华为云底座运行态">
+        <div
+          class="cloud-widget"
+          @click="refreshStatus(true)"
+          title="实时检测华为云三大底座接入状态：数据库(本地MySQL/华为云RDS)、缓存(直查/华为云Redis)、大模型(本地语义引擎/华为云MaaS)，点击刷新"
+        >
           <div class="cloud-head">
             <span class="cloud-label">华为云底座</span>
             <span class="cloud-refresh">刷新</span>
@@ -99,9 +103,12 @@
                 <img :src="storeAvatar" :alt="currentStore?.storeName || '门店头像'" class="profile-avatar-img" />
               </div>
               <div class="profile-info">
-                <div class="profile-name">{{ currentStore?.storeName || '未选择门店' }}</div>
+                <div class="profile-name-row">
+                  <span class="profile-name">{{ currentStore?.storeName || (isAdmin ? '平台管理空间' : '未选择门店') }}</span>
+                  <span v-if="isAdmin" class="admin-role-badge">ADMIN</span>
+                </div>
                 <div class="profile-sub">
-                  {{ currentStore?.industryType || '多门店空间' }} · {{ authState.user?.nickname || authState.user?.username || '店长' }}
+                  {{ currentStore?.industryType || (isAdmin ? '超级管理员' : '多门店空间') }} · {{ authState.user?.nickname || authState.user?.username || '店长' }}
                 </div>
               </div>
               <svg class="switcher-chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -187,13 +194,80 @@
             </svg>
           </button>
 
-          <button class="icon-btn" type="button" title="查看经营异常" @click="router.push('/dashboard')">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
-              <path d="M13.73 21a2 2 0 0 1-3.46 0" />
-            </svg>
-            <span v-if="alertCount > 0" class="bell-dot"></span>
-          </button>
+          <!-- 经营异常通知中心弹窗 -->
+          <el-popover
+            :visible="notifyMenuOpen"
+            placement="bottom-end"
+            :width="360"
+            trigger="click"
+            popper-class="notify-popover"
+            @update:visible="handleNotifyToggle"
+          >
+            <template #reference>
+              <button class="icon-btn" type="button" title="经营异常通知中心">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9" />
+                  <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                </svg>
+                <span v-if="authState.alertCount > 0" class="bell-dot"></span>
+              </button>
+            </template>
+
+            <div class="notify-panel" v-loading="notifyLoading">
+              <div class="notify-head">
+                <div class="notify-title-wrap">
+                  <span class="notify-title">经营异常通知</span>
+                  <span v-if="authState.alertCount > 0" class="pill-badge pill-red notify-pill num-tabular">
+                    {{ authState.alertCount }} 待处理
+                  </span>
+                  <span v-else class="pill-badge pill-green notify-pill">全部正常</span>
+                </div>
+                <button type="button" class="notify-rescan" :disabled="notifyLoading" @click="loadNotificationAlerts(true)">
+                  {{ notifyLoading ? '扫描中...' : '重新扫描' }}
+                </button>
+              </div>
+
+              <div v-if="!alertList.length" class="notify-empty">
+                当前门店暂无经营异常告警，营收与毛利表现健康。
+              </div>
+
+              <div v-else class="notify-list">
+                <div
+                  v-for="item in alertList.slice(0, 8)"
+                  :key="item.id"
+                  class="notify-item"
+                  :class="{ 'is-done': item.status === 1 }"
+                >
+                  <div class="notify-item-main" @click="goToAlertsSection">
+                    <div class="notify-item-top">
+                      <span
+                        class="notify-sev-dot"
+                        :class="item.status === 1 ? 'sev-done' : item.severity === 'HIGH' ? 'sev-high' : 'sev-mid'"
+                      ></span>
+                      <strong class="notify-target">{{ item.targetName || '门店经营指标' }}</strong>
+                      <span class="notify-type">{{ item.alertType }}</span>
+                    </div>
+                    <div class="notify-desc">{{ item.description }}</div>
+                  </div>
+                  <button
+                    v-if="item.status === 0"
+                    type="button"
+                    class="notify-resolve-btn"
+                    @click.stop="handleQuickResolveAlert(item)"
+                  >
+                    已处理
+                  </button>
+                  <span v-else class="notify-done-tag">已闭环</span>
+                </div>
+              </div>
+
+              <div class="notify-foot">
+                <button type="button" class="notify-all-btn" @click="goToAlertsSection">
+                  查看并定位到全部经营告警 →
+                </button>
+              </div>
+            </div>
+          </el-popover>
 
           <button class="btn-ink top-cta" type="button" @click="router.push('/ai-analyst')">
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -206,8 +280,8 @@
 
       <main class="content-viewport">
         <div class="content-container">
-          <!-- 绑定 storeVersion 键：切换门店后当前页面自动卸载重建，实时拉取新门店数据 -->
-          <router-view :key="`${route.path}-${authState.storeVersion}`" />
+          <!-- 仅在已登录态渲染受保护视图；绑定 storeVersion 键以便切换门店时自动刷新 -->
+          <router-view v-if="isAuthenticated" :key="`${route.path}-${authState.storeVersion}`" />
         </div>
       </main>
     </div>
@@ -215,15 +289,18 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from './api'
 import {
   authState,
+  bumpAlertSync,
   clearAuthSession,
   currentStore,
+  isAdmin,
   isAuthenticated,
+  setAlertCount,
   setCurrentStore,
   setStoresCache,
   updateUserProfileCache
@@ -235,13 +312,15 @@ const router = useRouter()
 const route = useRoute()
 const mobileMenuOpen = ref(false)
 const storeMenuOpen = ref(false)
+const notifyMenuOpen = ref(false)
+const notifyLoading = ref(false)
 const quickQuery = ref('')
-const alertCount = ref(0)
+const alertList = ref<any[]>([])
 
 const isStandalonePage = computed(() => Boolean(route.meta.standalone))
 
 // 统一线性 SVG 图标，遵循 ui-ux-pro-max 规范
-const menus = [
+const baseMenus = [
   {
     path: '/dashboard',
     label: '经营诊断',
@@ -274,6 +353,15 @@ const menus = [
   }
 ]
 
+const adminMenuItem = {
+  path: '/admin',
+  label: '平台管理',
+  svg: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>'
+}
+
+// 仅当当前账号具备 ADMIN 权限时展示「平台管理」菜单项
+const menus = computed(() => (isAdmin.value ? [...baseMenus, adminMenuItem] : baseMenus))
+
 const status = ref<any>({
   datasourceMode: 'LOCAL',
   redisState: 'DISABLED',
@@ -304,18 +392,79 @@ const syncUserAndStores = async () => {
 const refreshStatus = async (showTip = false) => {
   try {
     status.value = await api.getSystemStatus()
-    if (isAuthenticated.value) {
+    if (isAuthenticated.value && authState.currentStoreId) {
       const threshold = Number(currentStore.value?.marginThreshold ?? 25)
       const alerts: any = await api.getAlerts(threshold, false)
       if (Array.isArray(alerts)) {
-        alertCount.value = alerts.filter((a: any) => a.status === 0).length
+        alertList.value = alerts
+        setAlertCount(alerts.filter((a: any) => a.status === 0).length)
       }
+    } else {
+      alertList.value = []
+      setAlertCount(0)
     }
     if (showTip) {
       ElMessage.success('华为云底座运行态已刷新')
     }
   } catch {
     // 后端未启动时保持默认展示
+  }
+}
+
+const loadNotificationAlerts = async (forceRescan = false) => {
+  if (!isAuthenticated.value || !authState.currentStoreId) {
+    alertList.value = []
+    setAlertCount(0)
+    return
+  }
+  notifyLoading.value = true
+  try {
+    const threshold = Number(currentStore.value?.marginThreshold ?? 25)
+    const alerts: any = await api.getAlerts(threshold, forceRescan)
+    if (Array.isArray(alerts)) {
+      alertList.value = alerts
+      setAlertCount(alerts.filter((a: any) => a.status === 0).length)
+    }
+    if (forceRescan) {
+      bumpAlertSync()
+      ElMessage.success('已完成最新经营异常扫描')
+    }
+  } catch (err: any) {
+    ElMessage.error(err?.message || '拉取经营异常通知失败')
+  } finally {
+    notifyLoading.value = false
+  }
+}
+
+const handleNotifyToggle = (visible: boolean) => {
+  notifyMenuOpen.value = visible
+  if (visible) {
+    loadNotificationAlerts(false)
+  }
+}
+
+const handleQuickResolveAlert = async (item: any) => {
+  try {
+    await api.resolveAlert(item.id)
+    item.status = 1
+    setAlertCount(alertList.value.filter((a: any) => a.status === 0).length)
+    bumpAlertSync()
+    ElMessage.success('已标记该告警为已处理')
+  } catch (err: any) {
+    ElMessage.error(err?.message || '标记告警失败')
+  }
+}
+
+const goToAlertsSection = async () => {
+  notifyMenuOpen.value = false
+  if (route.path !== '/dashboard') {
+    await router.push('/dashboard')
+    await nextTick()
+    setTimeout(() => {
+      document.getElementById('alerts-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    }, 180)
+  } else {
+    document.getElementById('alerts-section')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 }
 
@@ -339,6 +488,8 @@ const goProfile = () => {
 
 const handleLogout = () => {
   storeMenuOpen.value = false
+  notifyMenuOpen.value = false
+  alertList.value = []
   clearAuthSession()
   ElMessage.success('已安全退出登录')
   router.replace('/login')
@@ -731,6 +882,14 @@ onMounted(() => {
 
 .profile-info {
   min-width: 0;
+  flex: 1;
+}
+
+.profile-name-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
 }
 
 .profile-name {
@@ -740,6 +899,18 @@ onMounted(() => {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.admin-role-badge {
+  flex-shrink: 0;
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  background: linear-gradient(135deg, #ede9fe, #dbeafe);
+  color: #5b21b6;
+  border: 1px solid rgba(139, 92, 246, 0.3);
 }
 
 .profile-sub {
@@ -1053,6 +1224,188 @@ onMounted(() => {
 
 .switcher-action.is-danger:hover {
   background: #fef2f2;
+}
+
+.notify-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.notify-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.notify-title-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.notify-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.notify-pill {
+  padding: 2px 8px;
+  font-size: 11px;
+}
+
+.notify-rescan {
+  border: none;
+  background: transparent;
+  color: var(--brand-blue);
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.notify-rescan:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.notify-empty {
+  padding: 20px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  background: rgba(248, 250, 252, 0.75);
+  border-radius: 10px;
+}
+
+.notify-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 290px;
+  overflow-y: auto;
+}
+
+.notify-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 9px 10px;
+  border-radius: 10px;
+  background: rgba(248, 250, 252, 0.85);
+  border: 1px solid rgba(15, 23, 42, 0.05);
+  transition: background-color 0.15s ease;
+}
+
+.notify-item:hover {
+  background: rgba(239, 246, 255, 0.8);
+}
+
+.notify-item.is-done {
+  opacity: 0.65;
+}
+
+.notify-item-main {
+  flex: 1;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.notify-item-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.notify-sev-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.notify-sev-dot.sev-high {
+  background: #ef4444;
+}
+
+.notify-sev-dot.sev-mid {
+  background: #f59e0b;
+}
+
+.notify-sev-dot.sev-done {
+  background: #10b981;
+}
+
+.notify-target {
+  font-size: 12.5px;
+  color: var(--ink-primary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.notify-type {
+  font-size: 11px;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+}
+
+.notify-desc {
+  margin-top: 3px;
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.notify-resolve-btn {
+  flex-shrink: 0;
+  padding: 4px 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(37, 99, 235, 0.25);
+  background: #ffffff;
+  color: var(--brand-blue-vivid);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.notify-resolve-btn:hover {
+  background: #eff6ff;
+}
+
+.notify-done-tag {
+  flex-shrink: 0;
+  font-size: 11px;
+  color: var(--semantic-green-text);
+  font-weight: 600;
+}
+
+.notify-foot {
+  border-top: 1px solid rgba(15, 23, 42, 0.06);
+  padding-top: 8px;
+}
+
+.notify-all-btn {
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  border-radius: 9px;
+  background: var(--brand-lavender-soft);
+  color: #4f46e5;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.notify-all-btn:hover {
+  background: rgba(139, 92, 246, 0.16);
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -88,6 +88,24 @@ export const api = {
   exportDiagnosisReport: (days = 30, marginThreshold = 25): Promise<Blob> =>
     http.get('/dashboard/report', { params: { days, marginThreshold }, responseType: 'blob' }),
 
+  /** 模块1：AI 异构账单智能识别与零代码自适应清洗（Smart ETL） */
+  inferMapping: (payload: {
+    fileName: string
+    headers: string[]
+    sampleRows: string[][]
+  }): Promise<any> => http.post('/data/infer-mapping', payload),
+  importMappedData: (payload: {
+    fileName: string
+    mapping: Record<string, string>
+    options: {
+      alignDatesToRecent: boolean
+      clearExisting: boolean
+      defaultCostRatePct: number
+      costMode?: 'auto' | 'total' | 'unit'
+    }
+    rows: Record<string, string>[]
+  }): Promise<any> => http.post('/data/import-mapped', payload, { timeout: 120000 }),
+
   /** 模块1：数据接入与当前门店脱敏数据集重置 */
   importCsv: (file: File): Promise<any> => {
     const formData = new FormData()
@@ -97,6 +115,45 @@ export const api = {
     })
   },
   initDemoData: (): Promise<any> => http.post('/data/init-demo'),
+
+  /** 能力 A：门店级账单导入批次审计、单批次撤销与一键清空 */
+  getImportBatches: (): Promise<any[]> => http.get('/data/batches'),
+  rollbackImportBatch: (batchId: number): Promise<any> => http.post(`/data/batches/${batchId}/rollback`),
+  clearStoreData: (): Promise<any> => http.post('/data/clear-store-data'),
+
+  /** 能力 B：平台超级管理员治理接口（仅 ADMIN 可调用） */
+  getAdminOverview: (): Promise<any> => http.get('/admin/overview'),
+  getAdminUsers: (keyword = ''): Promise<any[]> =>
+    http.get('/admin/users', { params: keyword ? { keyword } : {} }),
+  updateAdminUserStatus: (id: number, status: number): Promise<any> =>
+    http.put(`/admin/users/${id}/status`, { status }),
+  resetAdminUserPassword: (id: number, newPassword: string): Promise<any> =>
+    http.post(`/admin/users/${id}/reset-password`, { newPassword }),
+  deleteAdminUser: (id: number): Promise<any> =>
+    http.delete(`/admin/users/${id}`),
+  getAdminStores: (params?: { keyword?: string; status?: number | '' }): Promise<any[]> => {
+    const query: Record<string, any> = {}
+    if (params?.keyword) query.keyword = params.keyword
+    if (params?.status !== '' && params?.status !== undefined && params?.status !== null) {
+      query.status = params.status
+    }
+    return http.get('/admin/stores', { params: query })
+  },
+  clearAdminStoreData: (storeId: number): Promise<any> =>
+    http.post(`/admin/stores/${storeId}/clear-data`),
+  archiveAdminStore: (storeId: number): Promise<any> =>
+    http.delete(`/admin/stores/${storeId}`),
+  getAdminBatches: (params?: { keyword?: string; status?: number | ''; limit?: number }): Promise<any[]> => {
+    const query: Record<string, any> = {}
+    if (params?.keyword) query.keyword = params.keyword
+    if (params?.status !== '' && params?.status !== undefined && params?.status !== null) {
+      query.status = params.status
+    }
+    if (params?.limit) query.limit = params.limit
+    return http.get('/admin/batches', { params: query })
+  },
+  rollbackAdminBatch: (batchId: number): Promise<any> =>
+    http.post(`/admin/batches/${batchId}/rollback`),
 
   /** 模块2：安全可控 Text-to-SQL 对话分析 */
   askAi: (question: string, sessionId: string): Promise<any> =>

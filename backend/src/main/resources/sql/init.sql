@@ -1,8 +1,12 @@
 -- ============================================================
--- 智店副驾 · 多租户 SaaS 数据底座初始化脚本 init.sql
+-- 智店副驾 · 多租户 SaaS 数据底座【全新初始化】脚本 init.sql
 -- 适用环境：MySQL 8.0（本地 / 华为云 RDS，行为一致）
--- 脚本特性：幂等可重复执行；建库 + 8 张表（用户/门店/6张业务表）
---           + 预置演示账号 demo（密码 123456）+ 2 家差异化业态门店
+-- 重要警告：本脚本包含 DROP TABLE，仅适用于全新环境建库或演示环境重置！
+--           若目标数据库已有真实业务数据，请务必执行非破坏性增量迁移脚本：
+--           migrate_v2_multitenant.sql / migrate_v3_admin_and_batch.sql
+-- 脚本内容：建库 + 9 张表（用户/门店/7张业务与审计表）
+--           + 预置演示账号 demo（密码 123456，OWNER）+ 2 家差异化业态门店
+--           （平台超级管理员不内置固定密码，请通过环境变量 ADMIN_BOOTSTRAP_ENABLED=true 与独立 ADMIN_BOOTSTRAP_PASSWORD 显式初始化）
 -- 数据说明：全部为脱敏模拟数据，无任何真实门店名/人名/电话
 -- ============================================================
 
@@ -30,10 +34,12 @@ CREATE TABLE sys_user (
     nickname      VARCHAR(50)   NOT NULL                COMMENT '展示昵称',
     phone         VARCHAR(20)   DEFAULT NULL            COMMENT '联系电话（脱敏示例）',
     email         VARCHAR(100)  DEFAULT NULL            COMMENT '电子邮箱',
-    role          VARCHAR(32)   DEFAULT '门店老板'       COMMENT '职位角色',
+    role          VARCHAR(32)   DEFAULT '门店老板'       COMMENT '职位角色（展示头衔）',
+    role_code     VARCHAR(20)   NOT NULL DEFAULT 'OWNER' COMMENT '权限角色编码（ADMIN平台管理员 / OWNER门店主理人）',
     avatar_key    VARCHAR(64)   DEFAULT 'default'       COMMENT '头像标识',
     bio           VARCHAR(255)  DEFAULT NULL            COMMENT '个人简介',
     status        TINYINT       DEFAULT 1               COMMENT '状态（1正常 0禁用）',
+    token_version INT           NOT NULL DEFAULT 1      COMMENT '会话令牌版本号（重置/修改密码时自增，使既有 JWT 立即失效）',
     created_at    DATETIME      DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     updated_at    DATETIME      DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP COMMENT '更新时间',
     PRIMARY KEY (id),
@@ -86,6 +92,7 @@ DROP TABLE IF EXISTS sales_order;
 CREATE TABLE sales_order (
     id           BIGINT          NOT NULL AUTO_INCREMENT COMMENT '主键',
     store_id     BIGINT          NOT NULL DEFAULT 1      COMMENT '所属门店 ID',
+    batch_id     BIGINT          DEFAULT NULL            COMMENT '所属导入批次 ID',
     order_no     VARCHAR(64)     NOT NULL                COMMENT '订单编号',
     sale_date    DATE            NOT NULL                COMMENT '销售日期',
     sale_hour    TINYINT         NOT NULL                COMMENT '销售小时（0-23）',
@@ -97,11 +104,14 @@ CREATE TABLE sales_order (
     cost_amount  DECIMAL(10,2)   NOT NULL                COMMENT '成本金额（元）',
     profit       DECIMAL(10,2)   NOT NULL                COMMENT '毛利额（元）',
     weather      VARCHAR(20)     DEFAULT '晴'            COMMENT '当日天气',
-    is_weekend   TINYINT         DEFAULT 0               COMMENT '是否周末/节假日（1是 0否）',
-    created_at   DATETIME        DEFAULT CURRENT_TIMESTAMP COMMENT '入库时间',
+    is_weekend      TINYINT         DEFAULT 0               COMMENT '是否周末/节假日（1是 0否）',
+    row_fingerprint VARCHAR(64)     DEFAULT NULL            COMMENT '账单行稳定幂等指纹（含原始业务日期与行内序号，用于库层原子去重）',
+    created_at      DATETIME        DEFAULT CURRENT_TIMESTAMP COMMENT '入库时间',
     PRIMARY KEY (id),
+    UNIQUE KEY uk_store_row_fp (store_id, row_fingerprint),
     KEY idx_store_date (store_id, sale_date),
     KEY idx_store_sku_date (store_id, sku_code, sale_date),
+    KEY idx_store_batch (store_id, batch_id),
     KEY idx_sale_date (sale_date),
     KEY idx_channel (channel)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='门店销售订单流水表';
@@ -173,13 +183,34 @@ CREATE TABLE ai_chat_log (
     KEY idx_store_chat (store_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='Text-to-SQL 对话审计日志表';
 
+-- 2.7 账单导入批次审计表（支持单批次精准撤销与全平台流水审计）
+DROP TABLE IF EXISTS import_batch;
+CREATE TABLE import_batch (
+    id                 BIGINT        NOT NULL AUTO_INCREMENT COMMENT '批次主键 ID',
+    store_id           BIGINT        NOT NULL                COMMENT '所属门店 ID',
+    operator_user_id   BIGINT        DEFAULT NULL            COMMENT '操作用户 ID',
+    operator_username  VARCHAR(50)   DEFAULT NULL            COMMENT '操作用户名',
+    file_name          VARCHAR(255)  NOT NULL                COMMENT '导入文件名或来源说明',
+    import_type        VARCHAR(20)   NOT NULL DEFAULT 'SMART_ETL' COMMENT '导入方式（SMART_ETL / CSV / DEMO）',
+    total_rows         INT           NOT NULL DEFAULT 0      COMMENT '扫描总行数',
+    imported_rows      INT           NOT NULL DEFAULT 0      COMMENT '实际入库行数',
+    new_sku_count      INT           NOT NULL DEFAULT 0      COMMENT '本次自动新建 SKU 数',
+    aligned_date_range VARCHAR(64)   DEFAULT NULL            COMMENT '对齐后覆盖日期范围',
+    status             TINYINT       NOT NULL DEFAULT 1      COMMENT '状态（1有效 0已撤销）',
+    created_at         DATETIME      DEFAULT CURRENT_TIMESTAMP COMMENT '导入时间',
+    rolled_back_at     DATETIME      DEFAULT NULL            COMMENT '撤销回滚时间',
+    PRIMARY KEY (id),
+    KEY idx_store_created (store_id, created_at),
+    KEY idx_status_created (status, created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci COMMENT='账单导入批次审计表';
+
 -- ============================================================
 -- 三、预置演示用户与两家差异化演示门店
 -- ============================================================
 
--- 演示账号：username=demo，明文密码=123456（BCrypt 加密）
-INSERT INTO sys_user (id, username, password_hash, nickname, phone, email, role, avatar_key, bio, status) VALUES
-(1, 'demo', '$2a$10$zzQstqsUZNGa2Hw7.o2nqOi/R5w./lIim.KafdeaRlOwaj4CsLOvS', '陈店长', '138****8801', 'demo@smartshop.ai', '连锁门店主理人', 'store-default', '专注社区轻食与精品茶咖数字化经营，用 AI 副驾提升单店毛利与周转。', 1);
+-- 演示账号：username=demo，明文密码=123456（BCrypt 加密），角色编码 OWNER
+INSERT INTO sys_user (id, username, password_hash, nickname, phone, email, role, role_code, avatar_key, bio, status) VALUES
+(1, 'demo', '$2a$10$zzQstqsUZNGa2Hw7.o2nqOi/R5w./lIim.KafdeaRlOwaj4CsLOvS', '陈店长', '138****8801', 'demo@smartshop.ai', '连锁门店主理人', 'OWNER', 'store-default', '专注社区轻食与精品茶咖数字化经营，用 AI 副驾提升单店毛利与周转。', 1);
 
 -- 预置 2 家不同业态门店（支持评委现场切换门店，看板与图表彻底变化）
 INSERT INTO store_info (id, owner_user_id, store_name, industry_type, city, address, contact_phone, business_hours, margin_threshold, status) VALUES

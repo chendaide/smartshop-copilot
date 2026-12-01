@@ -164,7 +164,7 @@
     <!-- 下排双栏（呼应参考图 Transactions 极简列表 + 右下角 AI 视觉聚焦卡） -->
     <section class="bottom-split">
       <!-- 左侧：经营异常与整改闭环列表 -->
-      <div class="alerts-panel surface-card">
+      <div id="alerts-section" class="alerts-panel surface-card">
         <div class="block-header">
           <div class="alerts-heading">
             <span class="block-title">经营异常告警</span>
@@ -187,40 +187,42 @@
             <span class="text-right">操作</span>
           </div>
 
-          <div
-            v-for="item in alerts"
-            :key="item.id"
-            class="tx-row"
-            :class="{ 'is-resolved': item.status === 1 }"
-          >
-            <div class="tx-main">
-              <AlertEntityIcon
-                :target-name="item.targetName"
-                :alert-type="item.alertType"
-                :severity="item.severity"
-              />
-              <div class="tx-info">
-                <div class="tx-title-line">
-                  <span class="tx-name">{{ item.targetName }}</span>
-                  <span class="tx-date num-tabular">{{ item.alertDate }}</span>
+          <div class="tx-rows-scroll">
+            <div
+              v-for="item in alerts"
+              :key="item.id"
+              class="tx-row"
+              :class="{ 'is-resolved': item.status === 1 }"
+            >
+              <div class="tx-main">
+                <AlertEntityIcon
+                  :target-name="item.targetName"
+                  :alert-type="item.alertType"
+                  :severity="item.severity"
+                />
+                <div class="tx-info">
+                  <div class="tx-title-line">
+                    <span class="tx-name">{{ item.targetName }}</span>
+                    <span class="tx-date num-tabular">{{ item.alertDate }}</span>
+                  </div>
+                  <div class="tx-desc">{{ item.description }}</div>
+                  <div class="tx-suggest">AI 建议：{{ item.aiSuggestion }}</div>
                 </div>
-                <div class="tx-desc">{{ item.description }}</div>
-                <div class="tx-suggest">AI 建议：{{ item.aiSuggestion }}</div>
               </div>
-            </div>
 
-            <div class="tx-status">
-              <span class="st-dot" :class="item.status === 1 ? 'done' : severityClass(item.severity)"></span>
-              <span>{{ item.status === 1 ? '已处理' : severityLabel(item.severity) }}</span>
-            </div>
+              <div class="tx-status">
+                <span class="st-dot" :class="item.status === 1 ? 'done' : severityClass(item.severity)"></span>
+                <span>{{ item.status === 1 ? '已处理' : severityLabel(item.severity) }}</span>
+              </div>
 
-            <div class="tx-type">{{ item.alertType }}</div>
+              <div class="tx-type">{{ item.alertType }}</div>
 
-            <div class="tx-action">
-              <span v-if="item.status === 1" class="pill-badge pill-green">已闭环</span>
-              <button v-else type="button" class="btn-ghost btn-xs" @click="handleResolve(item.id)">
-                标记已处理
-              </button>
+              <div class="tx-action">
+                <span v-if="item.status === 1" class="pill-badge pill-green">已闭环</span>
+                <button v-else type="button" class="btn-ghost btn-xs" @click="handleResolve(item.id)">
+                  标记已处理
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -313,12 +315,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import * as echarts from 'echarts'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
-import { currentStore } from '../stores/auth'
+import { authState, currentStore, setAlertCount } from '../stores/auth'
 import AlertEntityIcon from '../components/AlertEntityIcon.vue'
 
 const router = useRouter()
@@ -588,10 +590,34 @@ const renderCharts = () => {
     renderChannelChart()
   }
 
-  // 4. 中排：SKU 销量 × 毛利率四象限散点矩阵
+  // 4. 中排：SKU 销量 × 毛利率四象限散点矩阵（智能防重叠 + 支持滚轮缩放）
   if (matrixChartRef.value) {
     const c = echarts.init(matrixChartRef.value)
     const matrix = overview.value.skuMatrix || []
+    const isDense = matrix.length > 16
+
+    // 多 SKU 场景下仅常驻标注最具代表性的畅销 Top3 与关注/低毛利 Top3，其余悬停查看，彻底杜绝文字糊成一团
+    const highlightNames = new Set<string>()
+    if (isDense) {
+      ;[...matrix]
+        .sort((a: any, b: any) => Number(b.totalQuantity) - Number(a.totalQuantity))
+        .slice(0, 3)
+        .forEach((m: any) => highlightNames.add(m.productName))
+      ;[...matrix]
+        .sort((a: any, b: any) => Number(a.grossMarginPct) - Number(b.grossMarginPct))
+        .slice(0, 3)
+        .forEach((m: any) => highlightNames.add(m.productName))
+    }
+
+    const trimLabel = (txt: string) => (txt && txt.length > 12 ? txt.slice(0, 12) + '…' : txt)
+    const escapeHtml = (val: unknown) =>
+      String(val ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;')
+
     c.setOption({
       tooltip: {
         backgroundColor: '#0B0D12',
@@ -599,10 +625,16 @@ const renderCharts = () => {
         textStyle: { color: '#fff', fontSize: 12 },
         formatter: (p: any) => {
           const d = p.data
-          return `<strong>${d.name}</strong> (${d.category})<br/>销量：${d.value[0]} 份<br/>毛利率：${d.value[1]}%<br/>营收：¥${d.revenue}`
+          return `<strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.category)})<br/>销量：${escapeHtml(d.value[0])} 份<br/>毛利率：${escapeHtml(d.value[1])}%<br/>营收：¥${escapeHtml(d.revenue)}`
         }
       },
-      grid: { left: 48, right: 28, top: 24, bottom: 38 },
+      dataZoom: isDense
+        ? [
+            { type: 'inside', xAxisIndex: 0, filterMode: 'none' },
+            { type: 'inside', yAxisIndex: 0, filterMode: 'none' }
+          ]
+        : [],
+      grid: { left: 48, right: 28, top: 28, bottom: 38 },
       xAxis: {
         type: 'value',
         name: '销量 (份)',
@@ -624,14 +656,31 @@ const renderCharts = () => {
       series: [
         {
           type: 'scatter',
-          symbolSize: (val: any) => Math.max(14, Math.min(34, Math.sqrt(val[0]) * 1.85)),
+          symbolSize: (val: any) => {
+            const base = isDense ? Math.sqrt(val[0]) * 1.35 : Math.sqrt(val[0]) * 1.85
+            return Math.max(isDense ? 10 : 14, Math.min(isDense ? 24 : 34, base))
+          },
+          labelLayout: { hideOverlap: true },
           label: {
             show: true,
             position: 'top',
-            formatter: (p: any) => p.data.name,
+            formatter: (p: any) => {
+              if (isDense && !highlightNames.has(p.data.name)) return ''
+              return trimLabel(p.data.name)
+            },
             fontSize: 11,
             color: '#334155',
             distance: 6
+          },
+          emphasis: {
+            focus: 'self',
+            scale: 1.3,
+            label: {
+              show: true,
+              formatter: (p: any) => p.data.name,
+              fontWeight: 700,
+              color: '#0B1020'
+            }
           },
           markLine: {
             silent: true,
@@ -656,7 +705,10 @@ const renderCharts = () => {
               value: [qty, margin],
               itemStyle: {
                 color,
-                shadowBlur: 10,
+                opacity: isDense ? 0.8 : 0.92,
+                borderColor: '#FFFFFF',
+                borderWidth: 1.5,
+                shadowBlur: 8,
                 shadowColor: 'rgba(37, 99, 235, 0.16)'
               }
             }
@@ -683,7 +735,9 @@ const loadOverview = async (forceRefresh = false) => {
 
 const loadAlerts = async (forceRescan = false) => {
   try {
-    alerts.value = (await api.getAlerts(marginThreshold.value, forceRescan)) as any[]
+    const list = (await api.getAlerts(marginThreshold.value, forceRescan)) as any[]
+    alerts.value = Array.isArray(list) ? list : []
+    setAlertCount(alerts.value.filter((a) => a.status === 0).length)
   } catch {
     // 忽略初始化错误
   }
@@ -742,9 +796,22 @@ const handleExportReport = async () => {
 
 const handleResolve = async (id: number) => {
   await api.resolveAlert(id)
+  const target = alerts.value.find((a) => a.id === id)
+  if (target) {
+    target.status = 1
+    setAlertCount(alerts.value.filter((a) => a.status === 0).length)
+  }
   ElMessage.success('告警已标记为已处理')
   loadAlerts()
 }
+
+// 同步来自顶部通知中心的告警变更（如在铃铛弹窗点击“已处理”或“重新扫描”）
+watch(
+  () => authState.alertSyncVersion,
+  () => {
+    loadAlerts(false)
+  }
+)
 
 const handleResize = () => charts.forEach((c) => c.resize())
 
@@ -1065,7 +1132,13 @@ onBeforeUnmount(() => {
   display: grid;
   grid-template-columns: 1.9fr 1fr;
   gap: 18px;
-  align-items: start;
+  align-items: stretch;
+}
+
+.alerts-panel,
+.spotlight-panel {
+  display: flex;
+  flex-direction: column;
 }
 
 .alerts-heading {
@@ -1077,6 +1150,27 @@ onBeforeUnmount(() => {
 .tx-list {
   display: flex;
   flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.tx-rows-scroll {
+  max-height: 350px;
+  overflow-y: auto;
+  padding-right: 6px;
+}
+
+.tx-rows-scroll::-webkit-scrollbar {
+  width: 5px;
+}
+
+.tx-rows-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 999px;
+}
+
+.tx-rows-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.55);
 }
 
 .tx-head {

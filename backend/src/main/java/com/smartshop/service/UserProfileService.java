@@ -2,6 +2,7 @@ package com.smartshop.service;
 
 import cn.hutool.crypto.digest.BCrypt;
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.baomidou.mybatisplus.core.conditions.update.UpdateWrapper;
 import com.smartshop.auth.UserContext;
 import com.smartshop.entity.AiChatLog;
 import com.smartshop.entity.StoreInfo;
@@ -54,7 +55,7 @@ public class UserProfileService {
     }
 
     /**
-     * 更新当前登录用户的个人资料（昵称、手机号、邮箱、职位角色、简介、头像标识）。
+     * 更新当前登录用户的个人资料（仅定向更新允许编辑的资料列，绝不触碰密码哈希、状态、角色编码与会话版本号）。
      */
     public Map<String, Object> updateProfile(Map<String, Object> req) {
         Long userId = UserContext.requireUserId();
@@ -62,40 +63,52 @@ public class UserProfileService {
         if (user == null) {
             throw new IllegalArgumentException("用户不存在");
         }
+        UpdateWrapper<SysUser> updateWrapper = new UpdateWrapper<SysUser>()
+                .eq("id", userId);
+        boolean hasChanges = false;
+
         if (req.containsKey("nickname")) {
-            String nickname = String.valueOf(req.get("nickname")).trim();
+            String nickname = req.get("nickname") == null ? "" : String.valueOf(req.get("nickname")).trim();
             if (!StringUtils.hasText(nickname)) {
                 throw new IllegalArgumentException("昵称不能为空");
             }
-            user.setNickname(nickname);
+            updateWrapper.set("nickname", nickname);
+            hasChanges = true;
         }
         if (req.containsKey("phone")) {
-            user.setPhone(req.get("phone") == null ? null : String.valueOf(req.get("phone")).trim());
+            updateWrapper.set("phone", req.get("phone") == null ? null : String.valueOf(req.get("phone")).trim());
+            hasChanges = true;
         }
         if (req.containsKey("email")) {
-            user.setEmail(req.get("email") == null ? null : String.valueOf(req.get("email")).trim());
+            updateWrapper.set("email", req.get("email") == null ? null : String.valueOf(req.get("email")).trim());
+            hasChanges = true;
         }
         if (req.containsKey("role")) {
             String role = req.get("role") == null ? "" : String.valueOf(req.get("role")).trim();
             if (StringUtils.hasText(role)) {
-                user.setRole(role);
+                updateWrapper.set("role", role);
+                hasChanges = true;
             }
         }
         if (req.containsKey("bio")) {
-            user.setBio(req.get("bio") == null ? null : String.valueOf(req.get("bio")).trim());
+            updateWrapper.set("bio", req.get("bio") == null ? null : String.valueOf(req.get("bio")).trim());
+            hasChanges = true;
         }
         if (req.containsKey("avatarKey")) {
             String avatarKey = req.get("avatarKey") == null ? "" : String.valueOf(req.get("avatarKey")).trim();
             if (StringUtils.hasText(avatarKey)) {
-                user.setAvatarKey(avatarKey);
+                updateWrapper.set("avatar_key", avatarKey);
+                hasChanges = true;
             }
         }
-        sysUserMapper.updateById(user);
+        if (hasChanges) {
+            sysUserMapper.update(null, updateWrapper);
+        }
         return getProfile();
     }
 
     /**
-     * 修改当前用户登录密码（校验旧密码正确后更新 BCrypt 哈希）。
+     * 修改当前用户登录密码（校验旧密码正确后定向更新密码哈希并原子递增会话版本号，避免并发覆盖）。
      */
     public void changePassword(String oldPassword, String newPassword) {
         Long userId = UserContext.requireUserId();
@@ -112,7 +125,14 @@ public class UserProfileService {
         if (!BCrypt.checkpw(oldPassword, user.getPasswordHash())) {
             throw new IllegalArgumentException("原密码输入不正确");
         }
-        user.setPasswordHash(BCrypt.hashpw(newPassword));
-        sysUserMapper.updateById(user);
+        String newHash = BCrypt.hashpw(newPassword);
+        // 在同一条 UPDATE 语句中定向更新密码哈希并原子递增 token_version，立即撤销历史 JWT 会话
+        sysUserMapper.update(
+                null,
+                new UpdateWrapper<SysUser>()
+                        .eq("id", userId)
+                        .set("password_hash", newHash)
+                        .setSql("token_version = COALESCE(token_version, 1) + 1")
+        );
     }
 }

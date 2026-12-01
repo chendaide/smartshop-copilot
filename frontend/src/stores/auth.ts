@@ -8,8 +8,11 @@ export interface UserProfile {
   phone?: string
   email?: string
   role?: string
+  /** RBAC 权限角色编码（ADMIN 平台管理员 / OWNER 门店主理人） */
+  roleCode?: 'ADMIN' | 'OWNER' | string
   avatarKey?: string
   bio?: string
+  status?: number
   storeCount?: number
   totalAiQuestions?: number
   createdAt?: string
@@ -59,10 +62,25 @@ export const authState = reactive({
   stores: readJson<StoreItem[]>(STORAGE_STORES, []),
   currentStoreId: readStoreId() as number | null,
   /** 门店切换版本号，用于驱动当前视图重新拉取数据 */
-  storeVersion: 0
+  storeVersion: 0,
+  /** 当前门店待处理经营异常告警数（全应用实时同步角标） */
+  alertCount: 0,
+  /** 告警状态变更版本号（通知弹窗与诊断大屏双向实时同步） */
+  alertSyncVersion: 0
 })
 
+export function setAlertCount(count: number) {
+  authState.alertCount = Math.max(0, Number.isFinite(count) ? count : 0)
+}
+
+export function bumpAlertSync() {
+  authState.alertSyncVersion += 1
+}
+
 export const isAuthenticated = computed(() => Boolean(authState.token))
+
+/** 当前登录用户是否为平台超级管理员（ADMIN） */
+export const isAdmin = computed(() => authState.user?.roleCode === 'ADMIN')
 
 export const currentStore = computed<StoreItem | null>(() => {
   if (!authState.stores.length) return null
@@ -131,13 +149,13 @@ export function setStoresCache(stores: StoreItem[], preferredStoreId?: number | 
   }
 }
 
-/** 退出登录并清理本地持久化状态 */
+/** 退出登录并清理本地持久化状态（不递增 storeVersion，避免已退出时触发原页面重挂载报错） */
 export function clearAuthSession() {
   authState.token = ''
   authState.user = null
   authState.stores = []
   authState.currentStoreId = null
-  authState.storeVersion += 1
+  authState.alertCount = 0
 
   localStorage.removeItem(STORAGE_TOKEN)
   localStorage.removeItem(STORAGE_USER)

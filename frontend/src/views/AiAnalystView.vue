@@ -66,7 +66,7 @@
 
       <!-- 对话与可视化归因流 -->
       <div v-if="records.length > 0" class="answer-feed">
-        <article v-for="(rec, idx) in records" :key="idx" class="answer-card">
+        <article v-for="rec in records" :key="rec._uid" class="answer-card">
           <div class="q-row">
             <span class="q-mark" aria-hidden="true">
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
@@ -75,31 +75,33 @@
             </span>
             <h3 class="q-title">{{ rec.question }}</h3>
             <div class="q-tags">
-              <span class="pill-badge" :class="rec.sqlSafePassed ? 'pill-green' : 'pill-red'">
-                {{ rec.sqlSafePassed ? '只读安全校验通过' : '安全沙箱已拦截' }}
+              <span
+                class="pill-badge"
+                :class="rec.chatOnly ? 'pill-blue' : rec.sqlSafePassed ? 'pill-green' : 'pill-red'"
+              >
+                {{ rec.chatOnly ? '智能对话引导' : rec.sqlSafePassed ? '只读安全校验通过' : '安全沙箱已拦截' }}
               </span>
               <span class="pill-badge pill-lavender num-tabular">{{ rec.latencyMs }} ms</span>
+              <button
+                v-if="!rec.chatOnly && (rec.safeSql || rec.rawSql)"
+                type="button"
+                class="sql-toggle-btn"
+                @click="rec.showSql = !rec.showSql"
+              >
+                {{ rec.showSql ? '收起底层 SQL' : '查看安全 SQL' }}
+              </button>
             </div>
           </div>
 
-          <!-- 生成的 SQL 沙箱代码块 -->
-          <div class="sql-panel">
-            <div class="sql-head">
-              <span>{{ rec.sqlSafePassed ? '已执行的安全 SQL（表白名单 + LIMIT 防护）' : '被拦截的高危 SQL' }}</span>
-              <span class="sql-note">{{ rec.safetyMessage }}</span>
-            </div>
-            <pre class="sql-code"><code>{{ rec.safeSql || rec.rawSql }}</code></pre>
-          </div>
-
-          <!-- AI 归因分析结论 -->
+          <!-- 商家优先视角：先展示通俗 AI 归因分析结论 -->
           <div class="insight-panel" :class="{ 'is-blocked': !rec.sqlSafePassed }">
             {{ rec.aiAnswer }}
           </div>
 
-          <!-- 自动生成的 ECharts 图表 -->
+          <!-- 自动生成的 ECharts 图表（使用唯一 _uid 绑定 DOM，避免 unshift 导致历史卡片图表空白） -->
           <div
-            v-if="rec.execSuccess && rec.rows?.length > 0 && rec.chartType !== 'table'"
-            :id="'ai-chart-' + idx"
+            v-if="shouldShowChart(rec)"
+            :id="'ai-chart-' + rec._uid"
             class="ai-chart"
           ></div>
 
@@ -119,6 +121,23 @@
               min-width="110"
             />
           </el-table>
+
+          <!-- 底层安全 SQL（正常查询默认折叠，供技术/评委按需展开审计；高危拦截时自动展开） -->
+          <div v-if="rec.showSql" class="sql-panel" style="margin-top: 12px; margin-bottom: 0">
+            <div class="sql-head">
+              <span>
+                {{
+                  !rec.sqlSafePassed
+                    ? '被拦截的高危 SQL'
+                    : rec.execSuccess
+                      ? '已执行的安全 SQL（表白名单 + 门店隔离 + LIMIT 防护）'
+                      : '校验通过但执行失败的 SQL'
+                }}
+              </span>
+              <span class="sql-note">{{ rec.safetyMessage }}</span>
+            </div>
+            <pre class="sql-code"><code>{{ rec.safeSql || rec.rawSql }}</code></pre>
+          </div>
         </article>
       </div>
 
@@ -147,6 +166,7 @@ const sessionId = ref('sess-' + Math.random().toString(36).slice(2, 8))
 const inputText = ref('')
 const asking = ref(false)
 const records = ref<any[]>([])
+let recordUidSeq = 0
 
 const metrics = ref<any>({
   totalQuestions: 0,
@@ -172,13 +192,41 @@ const loadMetrics = async () => {
   }
 }
 
-const renderChartForRecord = (idx: number, rec: any) => {
-  const el = document.getElementById('ai-chart-' + idx)
-  if (!el || !rec.rows?.length || rec.columns.length < 2) return
+const pickMetricColumn = (rec: any): string => {
+  const cols: string[] = rec?.columns || []
+  const firstRow = rec?.rows?.[0]
+  if (!firstRow || cols.length < 2) return ''
+  const numericCols = cols.slice(1).filter((c: string) => {
+    const val = firstRow[c]
+    return val !== null && val !== '' && !Number.isNaN(Number(val))
+  })
+  if (!numericCols.length) return ''
+  // 优先选择核心经营指标作为可视化 Y 轴，避免误选“天数”等辅助列
+  const preferred = numericCols.find((c: string) =>
+    /(营收|营业额|毛利|客单价|销量|订单数|revenue|profit|margin|qty|quantity)/i.test(c)
+  )
+  return preferred || numericCols[0]
+}
+
+const shouldShowChart = (rec: any) => {
+  return Boolean(
+    rec?.execSuccess &&
+      rec?.rows?.length > 0 &&
+      rec?.chartType !== 'table' &&
+      pickMetricColumn(rec)
+  )
+}
+
+const renderChartForRecord = (rec: any) => {
+  const el = document.getElementById('ai-chart-' + rec._uid)
+  const yCol = pickMetricColumn(rec)
+  if (!el || !rec.rows?.length || !yCol) return
+  const existing = echarts.getInstanceByDom(el)
+  if (existing) {
+    existing.dispose()
+  }
   const chart = echarts.init(el)
   const xCol = rec.columns[0]
-  const yCol =
-    rec.columns.slice(1).find((c: string) => !Number.isNaN(Number(rec.rows[0][c]))) || rec.columns[1]
 
   if (rec.chartType === 'pie') {
     chart.setOption({
@@ -196,12 +244,12 @@ const renderChartForRecord = (idx: number, rec: any) => {
   } else {
     chart.setOption({
       tooltip: { trigger: 'axis', backgroundColor: '#0B0D12', borderWidth: 0, textStyle: { color: '#fff' } },
-      grid: { left: 48, right: 20, top: 24, bottom: 30 },
+      grid: { left: 56, right: 20, top: 28, bottom: 34 },
       xAxis: {
         type: 'category',
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: '#64748B', fontSize: 11 },
+        axisLabel: { color: '#64748B', fontSize: 11, interval: 0, rotate: rec.rows.length > 5 ? 18 : 0 },
         data: rec.rows.map((r: any) => String(r[xCol]))
       },
       yAxis: {
@@ -241,9 +289,13 @@ const sendQuestion = async (q: string) => {
   inputText.value = ''
   try {
     const data: any = await api.askAi(question, sessionId.value)
+    // 为每条问答分配稳定唯一标识，保证多次插入后各卡片图表 DOM 互不串位
+    data._uid = 'rec-' + ++recordUidSeq
+    // 正常业务问答默认折叠 SQL（老板直看结论与图表），触发高危拦截时自动展开警示
+    data.showSql = !data.sqlSafePassed
     records.value.unshift(data)
     await nextTick()
-    renderChartForRecord(0, data)
+    renderChartForRecord(data)
     loadMetrics()
   } catch (err: any) {
     ElMessage.error(err.message)
@@ -482,7 +534,27 @@ onMounted(() => {
 
 .q-tags {
   display: flex;
+  align-items: center;
   gap: 8px;
+}
+
+.sql-toggle-btn {
+  height: 24px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(15, 23, 42, 0.12);
+  background: rgba(255, 255, 255, 0.78);
+  color: var(--ink-secondary);
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.sql-toggle-btn:hover {
+  border-color: var(--brand-blue);
+  color: var(--brand-blue);
+  background: #ffffff;
 }
 
 .sql-panel {

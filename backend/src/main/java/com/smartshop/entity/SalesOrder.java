@@ -23,6 +23,9 @@ public class SalesOrder {
     /** 所属门店 ID（多租户隔离键）。 */
     private Long storeId;
 
+    /** 所属账单导入批次 ID（支持单批次精准回滚）。 */
+    private Long batchId;
+
     /** 订单编号。 */
     private String orderNo;
 
@@ -58,6 +61,9 @@ public class SalesOrder {
 
     /** 是否周末/节假日（1是 0否）。 */
     private Integer isWeekend;
+
+    /** 账单行稳定幂等指纹（含原始业务日期与行内序号，用于数据库层原子去重）。 */
+    private String rowFingerprint;
 
     /** 入库时间。 */
     private LocalDateTime createdAt;

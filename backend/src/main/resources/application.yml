@@ -8,10 +8,17 @@
 server:
   # 服务端口，可通过环境变量 SERVER_PORT 覆盖
   port: ${SERVER_PORT:8080}
+  tomcat:
+    # 放宽大账单 JSON/表单提交体积上限，支持万行级 Smart ETL 批量入库
+    max-http-form-post-size: 20MB
 
 spring:
   application:
     name: smart-shop-copilot-backend
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 20MB
   # 自动加载本地开发专属覆盖配置（已在 .gitignore 中忽略，开源与上云环境缺失时自动跳过）
   config:
     import: optional:classpath:application-local.yml
@@ -68,10 +75,17 @@ smartshop:
     # 调用超时时间（毫秒）
     timeout: ${MAAS_TIMEOUT_MS:30000}
   jwt:
-    # JWT 签名密钥（生产环境务必通过 JWT_SECRET 环境变量覆盖）
-    secret: ${JWT_SECRET:smartshop-copilot-dev-jwt-secret-key-2026-huawei-ict}
+    # JWT 签名密钥（生产/云端环境必须通过环境变量 JWT_SECRET 配置至少 32 字节强随机密钥；本地开发未配置时自动生成进程级随机密钥）
+    secret: ${JWT_SECRET:}
     # Token 有效期（天）
     expire-days: ${JWT_EXPIRE_DAYS:7}
+  admin:
+    # 平台超级管理员显式引导开关（默认 false，绝不自动创建固定密码的管理员，也绝不对已有同名普通账号提权）
+    bootstrap-enabled: ${ADMIN_BOOTSTRAP_ENABLED:false}
+    # 显式引导时的管理员用户名
+    username: ${ADMIN_BOOTSTRAP_USERNAME:admin}
+    # 显式引导时的独立强密码（必须通过环境变量 ADMIN_BOOTSTRAP_PASSWORD 注入，严禁硬编码公开弱口令）
+    password: ${ADMIN_BOOTSTRAP_PASSWORD:}
 
 # ----------------------------------------------------------
 # Actuator 健康检查配置

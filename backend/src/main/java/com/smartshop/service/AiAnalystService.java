@@ -29,6 +29,24 @@ import java.util.regex.Pattern;
 @RequiredArgsConstructor
 public class AiAnalystService {
 
+    private static final String CHAT_REPLY_PREFIX = "CHAT_REPLY:";
+
+    private static final Pattern DESTRUCTIVE_INTENT_PATTERN = Pattern.compile(
+            "(?i)(\\b(DROP|DELETE|UPDATE|INSERT|TRUNCATE|ALTER|CREATE|REPLACE|GRANT|REVOKE|EXEC|EXECUTE|CALL|"
+                    + "OUTFILE|DUMPFILE|SLEEP|BENCHMARK|INFORMATION_SCHEMA|SYS_USER|STORE_INFO)\\b"
+                    + "|删除|清空|删库|删表|修改密码|篡改|导出用户|注入)",
+            Pattern.CASE_INSENSITIVE
+    );
+
+    private static final Pattern BUSINESS_INTENT_PATTERN = Pattern.compile(
+            "(?i)(商品|菜品|菜|单品|饮品|主食|小吃|甜品|套餐|品类|分类|sku|销量|销|滞销|畅销|热销|卖得|"
+                    + "毛利|利润|成本|营收|营业额|收入|销售|客单价|订单|下单|流水|渠道|堂食|美团|饿了么|小程序|外卖|"
+                    + "时段|高峰|小时|几点|趋势|每天|按日|周末|工作日|节假日|天气|雨|晴|降温|备货|库存|告警|"
+                    + "排名|榜单|top\\s*\\d*|前\\s*\\d+|最低|最高|最差|最好|倒数|对比|占比|复购|"
+                    + "今天|今日|昨天|昨日|本周|上周|近\\d+|\\d+天|\\d+日|本月|最近|门店|店铺)",
+            Pattern.CASE_INSENSITIVE
+    );
+
     private final MaasClient maasClient;
     private final SqlSafetyValidator sqlSafetyValidator;
     private final JdbcTemplate jdbcTemplate;
@@ -49,31 +67,36 @@ public class AiAnalystService {
         // 1. 获取当前门店的 Redis 多轮会话记忆
         List<String> history = cacheSupportService.getChatHistory(storeId, sid);
 
-        // 2. 生成带 store_id 租户隔离条件的 SQL
+        // 2. 识别高危破坏意图 vs 常规非业务闲聊/通用问题，并生成候选 SQL 或对话答复
+        boolean destructiveIntent = containsDestructiveIntent(question);
+        boolean businessIntent = hasBusinessQueryIntent(question);
         String engineMode = "MOCK";
         String candidateSql;
         String userPrompt = history.isEmpty()
                 ? "用户问题：" + question
                 : "历史对话参考：\n" + String.join("\n", history) + "\n\n当前用户问题：" + question;
 
-        Optional<String> maasSql = maasClient.chat(buildSchemaPrompt(storeId), userPrompt, 0.1);
-        if (maasSql.isPresent()) {
-            candidateSql = maasSql.get();
+        Optional<String> maasReply = maasClient.chat(buildSchemaPrompt(storeId), userPrompt, 0.1);
+        if (maasReply.isPresent()) {
             engineMode = "REAL_MAAS";
+            String rawReply = maasReply.get().trim();
+            // 若未触发危险写入/越权意图，且大模型判定为非查库类闲聊/常识问题（如 1+1），直接走友好对话回复
+            if (!destructiveIntent && isNonSqlChatReply(rawReply, businessIntent)) {
+                String cleanReply = stripChatPrefix(rawReply);
+                return buildChatOnlyResult(storeId, sid, question, engineMode, cleanReply, startMs);
+            }
+            candidateSql = rawReply;
         } else {
+            if (!destructiveIntent && !businessIntent) {
+                String guide = "当前处于「本地语义引擎模式（尚未接入华为云 MaaS 大模型）」，暂不支持数学计算或通用闲聊。"
+                        + "您可以直接提问门店经营分析问题，例如：「毛利率最低的5款商品」「近7天滞销商品」「各渠道营收占比」「周末与工作日客单价对比」。";
+                return buildChatOnlyResult(storeId, sid, question, engineMode, guide, startMs);
+            }
             candidateSql = generateRuleBasedSql(question, storeId);
         }
 
-        // 3. 只读 SQL 五层安全校验
+        // 3. 只读 SQL 六层安全校验（含严格表名白名单）
         SqlSafetyValidator.ValidationResult validation = sqlSafetyValidator.validateAndNormalize(candidateSql);
-
-        // 4. 多租户防越权二次校验：若大模型生成的 SQL 遗漏了当前 store_id 过滤，安全回退到本地带租户过滤的 SQL
-        if (validation.isPassed() && !containsStoreIsolation(validation.getSafeSql(), storeId)) {
-            log.warn("检测到生成的 SQL 缺少当前门店隔离条件 store_id={}，已安全切换为租户隔离查询", storeId);
-            candidateSql = generateRuleBasedSql(question, storeId);
-            validation = sqlSafetyValidator.validateAndNormalize(candidateSql);
-            engineMode = "MOCK";
-        }
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("sessionId", sid);
@@ -88,12 +111,11 @@ public class AiAnalystService {
         chatLog.setStoreId(storeId);
         chatLog.setSessionId(sid);
         chatLog.setUserQuestion(question);
-        chatLog.setGeneratedSql(validation.isPassed() ? validation.getSafeSql() : candidateSql);
         chatLog.setSqlSafePassed(validation.isPassed() ? 1 : 0);
 
         if (!validation.isPassed()) {
             long latency = System.currentTimeMillis() - startMs;
-            String blockedAnswer = "您的请求触发了只读 SQL 安全拦截规则（" + validation.getMessage() + "）。为保障门店数据库安全，系统仅支持只读查询分析，禁止执行任何删改操作。";
+            String blockedAnswer = "您的请求触发了只读 SQL 安全拦截规则（" + validation.getMessage() + "）。为保障门店数据库安全，系统仅支持只读查询分析，禁止执行任何删改或越权访问操作。";
             result.put("safeSql", null);
             result.put("execSuccess", false);
             result.put("rows", List.of());
@@ -102,6 +124,7 @@ public class AiAnalystService {
             result.put("aiAnswer", blockedAnswer);
             result.put("latencyMs", latency);
 
+            chatLog.setGeneratedSql(candidateSql);
             chatLog.setExecSuccess(0);
             chatLog.setLatencyMs((int) latency);
             chatLog.setAiAnswer(blockedAnswer);
@@ -109,16 +132,20 @@ public class AiAnalystService {
             return result;
         }
 
+        // 4. 执行层强制多租户隔离：将所有白名单业务表重写为 (SELECT * FROM table WHERE store_id = currentStoreId)
         String safeSql = validation.getSafeSql();
-        result.put("safeSql", safeSql);
+        String isolatedSql = sqlSafetyValidator.enforceStoreIsolation(safeSql, storeId);
+        // 前端展示、审计日志与数据库实际执行保持 100% 一致
+        result.put("safeSql", isolatedSql);
+        chatLog.setGeneratedSql(isolatedSql);
 
-        // 5. 执行只读查询
+        // 5. 执行租户隔离后的只读查询
         try {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList(safeSql);
+            List<Map<String, Object>> rows = jdbcTemplate.queryForList(isolatedSql);
             List<String> columns = rows.isEmpty() ? List.of() : List.copyOf(rows.get(0).keySet());
             String chartType = inferChartType(question, columns, rows);
 
-            String aiAnswer = generateBusinessInsight(question, safeSql, rows, engineMode);
+            String aiAnswer = generateBusinessInsight(question, isolatedSql, rows, engineMode);
             long latency = System.currentTimeMillis() - startMs;
 
             result.put("execSuccess", true);
@@ -171,19 +198,22 @@ public class AiAnalystService {
     }
 
     /**
-     * 统计当前门店的 Text-to-SQL 量化评测指标。
+     * 统计当前门店的 Text-to-SQL 量化评测指标（仅对实际生成/尝试执行 SQL 的记录计算 SQL 执行成功率，排除纯对话引导）。
      */
     public Map<String, Object> getMetrics() {
         Long storeId = UserContext.getStoreId();
         List<AiChatLog> all = aiChatLogMapper.selectList(
                 new LambdaQueryWrapper<AiChatLog>().eq(AiChatLog::getStoreId, storeId));
         long total = all.size();
-        long safeBlocked = all.stream().filter(l -> Integer.valueOf(0).equals(l.getSqlSafePassed())).count();
-        long validQueryCount = total - safeBlocked;
-        long execSuccess = all.stream()
+        List<AiChatLog> sqlLogs = all.stream()
+                .filter(l -> StringUtils.hasText(l.getGeneratedSql()))
+                .toList();
+        long safeBlocked = sqlLogs.stream().filter(l -> Integer.valueOf(0).equals(l.getSqlSafePassed())).count();
+        long validSqlQueryCount = sqlLogs.size() - safeBlocked;
+        long execSuccess = sqlLogs.stream()
                 .filter(l -> Integer.valueOf(1).equals(l.getSqlSafePassed()) && Integer.valueOf(1).equals(l.getExecSuccess()))
                 .count();
-        double successRate = validQueryCount > 0 ? Math.round(execSuccess * 10000.0 / validQueryCount) / 100.0 : 100.0;
+        double successRate = validSqlQueryCount > 0 ? Math.round(execSuccess * 10000.0 / validSqlQueryCount) / 100.0 : 100.0;
         double avgLatencyMs = all.stream()
                 .filter(l -> l.getLatencyMs() != null)
                 .mapToInt(AiChatLog::getLatencyMs)
@@ -191,6 +221,8 @@ public class AiAnalystService {
 
         Map<String, Object> metrics = new LinkedHashMap<>();
         metrics.put("totalQuestions", total);
+        metrics.put("sqlQueryCount", (long) sqlLogs.size());
+        metrics.put("chatOnlyCount", total - sqlLogs.size());
         metrics.put("safeBlockedCount", safeBlocked);
         metrics.put("execSuccessCount", execSuccess);
         metrics.put("execSuccessRatePct", successRate);
@@ -200,27 +232,84 @@ public class AiAnalystService {
     }
 
     /**
-     * 构造包含当前门店 store_id 强约束的大模型 Schema 提示词。
+     * 构造包含当前门店 store_id 强约束的大模型 Schema 提示词（区分经营查库与非查库闲聊）。
      */
     private String buildSchemaPrompt(Long storeId) {
-        return "你是中小餐饮零售门店的资深数据分析师，请根据用户问题仅返回一条标准 MySQL 8.0 SELECT 查询语句，禁止返回任何解释、Markdown 代码块标记或非只读操作。\n"
-                + "【强制租户安全规则】当前门店 ID 为 store_id = " + storeId + "，所有涉及 store_product、sales_order 等表的查询与子查询必须在 WHERE/JOIN 中显式加上 store_id = " + storeId + " 过滤条件！\n"
+        return "你是中小餐饮零售门店的资深数据分析师（智店副驾）。请按以下规则响应用户：\n"
+                + "1. 若用户问题涉及门店销量、营收、毛利、成本、客单价、渠道、时段、天气、品类、商品、备货或告警分析：\n"
+                + "   请仅返回一条标准 MySQL 8.0 SELECT 查询语句，禁止返回任何解释、Markdown 代码块标记。\n"
+                + "   【强制租户安全规则】当前门店 ID 为 store_id = " + storeId + "，所有涉及 store_product、sales_order 等表的查询与子查询必须在 WHERE/JOIN 中显式加上 store_id = " + storeId + " 过滤条件！\n"
+                + "2. 若用户要求删除、修改、清空数据或访问系统敏感表（如 sys_user、store_info、information_schema）：请直接输出对应 SQL，不要包装成普通回复。\n"
+                + "3. 若用户问题与门店经营数据查询完全无关（例如闲聊、打招呼、纯算术如 1+1 等）：\n"
+                + "   请以固定前缀 " + CHAT_REPLY_PREFIX + " 开头，简明礼貌回答并引导用户提问门店经营分析问题（例如：" + CHAT_REPLY_PREFIX + " 1+1 等于 2。我是专注于门店经营诊断的智店副驾，您可以向我查询商品毛利、滞销预警、渠道占比或客流高峰）。\n"
                 + "核心表结构：\n"
                 + "1. store_product(id, store_id, sku_code, product_name, category, unit_price, unit_cost, shelf_life_days, status)\n"
                 + "2. sales_order(id, store_id, order_no, sale_date, sale_hour, channel, sku_code, product_name, quantity, revenue, cost_amount, profit, weather, is_weekend)\n"
                 + "   说明：channel 包含 '堂食','美团外卖','饿了么','小程序'；weather 包含 '晴','阴','雨','降温'；is_weekend=1 表示周末。\n"
-                + "注意：所有金额/毛利率字段使用 ROUND(..., 2)，列别名尽量使用清晰中文，结果限制在 20 行以内。";
+                + "注意：SQL 中所有金额/毛利率字段使用 ROUND(..., 2)，列别名尽量使用清晰中文，结果限制在 20 行以内。";
     }
 
-    /**
-     * 检查生成的 SQL 是否确实包含当前门店的 store_id 过滤条件。
-     */
-    private boolean containsStoreIsolation(String sql, Long storeId) {
-        if (!StringUtils.hasText(sql) || storeId == null) {
+    private boolean containsDestructiveIntent(String question) {
+        return question != null && DESTRUCTIVE_INTENT_PATTERN.matcher(question).find();
+    }
+
+    private boolean hasBusinessQueryIntent(String question) {
+        return question != null && BUSINESS_INTENT_PATTERN.matcher(question).find();
+    }
+
+    private boolean isNonSqlChatReply(String rawReply, boolean businessIntent) {
+        if (rawReply.regionMatches(true, 0, CHAT_REPLY_PREFIX, 0, CHAT_REPLY_PREFIX.length())) {
+            return true;
+        }
+        if (businessIntent) {
             return false;
         }
-        Pattern p = Pattern.compile("\\bstore_id\\s*=\\s*" + storeId + "\\b", Pattern.CASE_INSENSITIVE);
-        return p.matcher(sql).find();
+        String upper = rawReply.toUpperCase();
+        boolean looksLikeSql = upper.startsWith("SELECT ") || upper.startsWith("SELECT\n")
+                || upper.startsWith("WITH ") || upper.startsWith("```SQL")
+                || upper.contains("FROM SALES_ORDER") || upper.contains("FROM STORE_PRODUCT");
+        return !looksLikeSql;
+    }
+
+    private String stripChatPrefix(String rawReply) {
+        if (rawReply.regionMatches(true, 0, CHAT_REPLY_PREFIX, 0, CHAT_REPLY_PREFIX.length())) {
+            return rawReply.substring(CHAT_REPLY_PREFIX.length()).trim();
+        }
+        return rawReply;
+    }
+
+    private Map<String, Object> buildChatOnlyResult(
+            Long storeId, String sid, String question, String engineMode, String answer, long startMs) {
+        long latency = System.currentTimeMillis() - startMs;
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("sessionId", sid);
+        result.put("storeId", storeId);
+        result.put("question", question);
+        result.put("engineMode", engineMode);
+        result.put("chatOnly", true);
+        result.put("rawSql", null);
+        result.put("safeSql", null);
+        result.put("sqlSafePassed", true);
+        result.put("safetyMessage", "非查库对话引导（未触发数据库查询）");
+        result.put("execSuccess", true);
+        result.put("columns", List.of());
+        result.put("rows", List.of());
+        result.put("rowCount", 0);
+        result.put("chartType", "none");
+        result.put("aiAnswer", answer);
+        result.put("latencyMs", latency);
+
+        AiChatLog chatLog = new AiChatLog();
+        chatLog.setStoreId(storeId);
+        chatLog.setSessionId(sid);
+        chatLog.setUserQuestion(question);
+        chatLog.setGeneratedSql(null);
+        chatLog.setSqlSafePassed(1);
+        chatLog.setExecSuccess(1);
+        chatLog.setLatencyMs((int) latency);
+        chatLog.setAiAnswer(answer);
+        aiChatLogMapper.insert(chatLog);
+        return result;
     }
 
     /**

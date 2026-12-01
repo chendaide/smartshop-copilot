@@ -2,7 +2,9 @@ package com.smartshop.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.smartshop.auth.UserContext;
+import com.smartshop.entity.AnomalyAlert;
 import com.smartshop.entity.StoreInfo;
+import com.smartshop.mapper.AnomalyAlertMapper;
 import com.smartshop.mapper.StoreInfoMapper;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -21,6 +23,7 @@ import java.util.Map;
 public class StoreService {
 
     private final StoreInfoMapper storeInfoMapper;
+    private final AnomalyAlertMapper anomalyAlertMapper;
     private final DataImportService dataImportService;
     private final CacheSupportService cacheSupportService;
 
@@ -104,10 +107,20 @@ public class StoreService {
         if (req.containsKey("businessHours")) {
             store.setBusinessHours(getStr(req, "businessHours"));
         }
+        boolean thresholdChanged = false;
         if (req.containsKey("marginThreshold")) {
-            store.setMarginThreshold(parseThreshold(req.get("marginThreshold")));
+            BigDecimal newThreshold = parseThreshold(req.get("marginThreshold"));
+            thresholdChanged = store.getMarginThreshold() == null
+                    || store.getMarginThreshold().compareTo(newThreshold) != 0;
+            store.setMarginThreshold(newThreshold);
         }
         storeInfoMapper.updateById(store);
+        if (thresholdChanged) {
+            anomalyAlertMapper.delete(new LambdaQueryWrapper<AnomalyAlert>()
+                    .eq(AnomalyAlert::getStoreId, store.getId())
+                    .eq(AnomalyAlert::getAlertType, "低毛利预警")
+                    .eq(AnomalyAlert::getStatus, 0));
+        }
         cacheSupportService.clearDashboardCache(store.getId());
         return store;
     }

@@ -98,7 +98,7 @@
             <el-input
               id="login-username"
               v-model="loginForm.username"
-              placeholder="请输入用户名（演示账号：demo）"
+              placeholder="请输入用户名"
               size="large"
               clearable
             />
@@ -111,7 +111,7 @@
               v-model="loginForm.password"
               type="password"
               show-password
-              placeholder="请输入密码（演示密码：123456）"
+              placeholder="请输入密码"
               size="large"
             />
           </div>
@@ -194,7 +194,7 @@
         </button>
 
         <div class="demo-hint">
-          演示账号 <code>demo</code> / <code>123456</code> · 预置「星辰轻食旗舰店」与「云端茶咖体验店」
+          预置「星辰轻食旗舰店」与「云端茶咖体验店」，点击上方按钮即可免密体验
         </div>
       </section>
     </div>
