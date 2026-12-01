@@ -170,9 +170,19 @@
             <span class="block-title">经营异常告警</span>
             <span class="block-subtitle num-tabular">{{ unresolvedAlertCount }} 项待处理 · 共 {{ alerts.length }} 项</span>
           </div>
-          <button type="button" class="link-action" @click="router.push('/marketing')">
-            去营销工坊处理
-          </button>
+          <div class="alerts-actions">
+            <button
+              type="button"
+              class="btn-ghost btn-xs"
+              :disabled="rescanningAlerts"
+              @click="handleManualRescan"
+            >
+              {{ rescanningAlerts ? '扫描中...' : '重新扫描' }}
+            </button>
+            <button type="button" class="link-action" @click="router.push('/marketing')">
+              去营销工坊处理
+            </button>
+          </div>
         </div>
 
         <div v-if="alerts.length === 0" class="empty-state">
@@ -329,6 +339,7 @@ const days = ref(30)
 const marginThreshold = ref(Number(currentStore.value?.marginThreshold ?? 25))
 const exportingReport = ref(false)
 const loading = ref(false)
+const rescanningAlerts = ref(false)
 const overview = ref<any>(null)
 const alerts = ref<any[]>([])
 const productDrawerVisible = ref(false)
@@ -733,13 +744,28 @@ const loadOverview = async (forceRefresh = false) => {
   }
 }
 
-const loadAlerts = async (forceRescan = false) => {
+const loadAlerts = async (forceRescan = false, throwOnError = false) => {
   try {
     const list = (await api.getAlerts(marginThreshold.value, forceRescan)) as any[]
     alerts.value = Array.isArray(list) ? list : []
     setAlertCount(alerts.value.filter((a) => a.status === 0).length)
-  } catch {
+  } catch (err) {
+    if (throwOnError) {
+      throw err
+    }
     // 忽略初始化错误
+  }
+}
+
+const handleManualRescan = async () => {
+  rescanningAlerts.value = true
+  try {
+    await loadAlerts(true, true)
+    ElMessage.success('已重新扫描经营异常并刷新 AI 诊断建议')
+  } catch (err: any) {
+    ElMessage.error(err?.message || '重新扫描经营异常失败')
+  } finally {
+    rescanningAlerts.value = false
   }
 }
 
@@ -1145,6 +1171,12 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: baseline;
   gap: 10px;
+}
+
+.alerts-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
 }
 
 .tx-list {

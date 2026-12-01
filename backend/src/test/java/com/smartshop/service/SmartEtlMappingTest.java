@@ -481,4 +481,108 @@ class SmartEtlMappingTest {
             UserContext.clear();
         }
     }
+
+    @Test
+    void shouldGenerateCategoryAwareAndMaasEnrichedAlertSuggestions() {
+        SalesOrderMapper orderMapper = mock(SalesOrderMapper.class);
+        StoreProductMapper productMapper = mock(StoreProductMapper.class);
+        AnomalyAlertMapper alertMapper = mock(AnomalyAlertMapper.class);
+        CacheSupportService cacheService = mock(CacheSupportService.class);
+        MaasClient maasClient = mock(MaasClient.class);
+        ObjectMapper objectMapper = new ObjectMapper();
+
+        DashboardService dashboardService = new DashboardService(
+                orderMapper, productMapper, alertMapper, cacheService, maasClient, objectMapper);
+
+        LocalDate today = LocalDate.of(2026, 12, 1);
+        when(orderMapper.selectMaxSaleDate(10L)).thenReturn(today);
+        when(alertMapper.selectCount(any())).thenReturn(0L);
+        when(orderMapper.selectSkuMatrix(any(), any(), any())).thenReturn(List.of(
+                Map.of("productName", "百威啤酒罐装", "category", "招牌单品", "grossMarginPct", new BigDecimal("55.00"), "totalQuantity", 5L),
+                Map.of("productName", "露露无糖杏仁露", "category", "招牌单品", "grossMarginPct", new BigDecimal("52.00"), "totalQuantity", 8L),
+                Map.of("productName", "招牌小龙虾", "category", "海鲜", "grossMarginPct", new BigDecimal("58.00"), "totalQuantity", 400L)
+        ));
+        when(orderMapper.selectKpiSummary(any(), any(), any())).thenReturn(Map.of("totalRevenue", new BigDecimal("10000.00")));
+        when(orderMapper.selectChannelStats(any(), any(), any())).thenReturn(List.of(
+                Map.of("channel", "堂食", "revenue", new BigDecimal("10000.00"))
+        ));
+
+        // 1. 本地降级模式：百威啤酒与露露杏仁露应分别命中酒水/软饮专属建议，且均不出现“下午茶/原料临期损耗”
+        when(maasClient.isRealMode()).thenReturn(false);
+        List<com.smartshop.entity.AnomalyAlert> savedLocal = new java.util.ArrayList<>();
+        when(alertMapper.insert(any(com.smartshop.entity.AnomalyAlert.class))).thenAnswer(inv -> {
+            savedLocal.add(inv.getArgument(0));
+            return 1;
+        });
+        when(alertMapper.selectList(any())).thenAnswer(inv -> savedLocal);
+
+        UserContext.set(1L, "owner", 10L);
+        try {
+            dashboardService.scanAndListAlerts(25.0, false);
+            com.smartshop.entity.AnomalyAlert beerAlert = savedLocal.stream()
+                    .filter(a -> "百威啤酒罐装".equals(a.getTargetName()))
+                    .findFirst()
+                    .orElseThrow();
+            assertFalse(beerAlert.getAiSuggestion().contains("下午茶"));
+            assertFalse(beerAlert.getDescription().contains("原料临期损耗"));
+            assertTrue(beerAlert.getAiSuggestion().contains("酒水"));
+
+            com.smartshop.entity.AnomalyAlert luluAlert = savedLocal.stream()
+                    .filter(a -> "露露无糖杏仁露".equals(a.getTargetName()))
+                    .findFirst()
+                    .orElseThrow();
+            assertFalse(luluAlert.getAiSuggestion().contains("下午茶"));
+            assertFalse(luluAlert.getDescription().contains("原料临期损耗"));
+            assertTrue(luluAlert.getAiSuggestion().contains("软饮"));
+            assertNotEquals(beerAlert.getAiSuggestion(), luluAlert.getAiSuggestion());
+
+            com.smartshop.entity.AnomalyAlert chAlert = savedLocal.stream()
+                    .filter(a -> "渠道结构洞察".equals(a.getAlertType()))
+                    .findFirst()
+                    .orElseThrow();
+            assertTrue(chAlert.getDescription().contains("堂食"));
+            assertFalse(chAlert.getDescription().contains("12%"));
+
+            // 2. 存量旧版模板告警在普通刷新（forceRescan=false）时应自动无感升级并保留已处理状态
+            com.smartshop.entity.AnomalyAlert legacyAlert = new com.smartshop.entity.AnomalyAlert();
+            legacyAlert.setStoreId(10L);
+            legacyAlert.setAlertDate(today);
+            legacyAlert.setAlertType("滞销预警");
+            legacyAlert.setTargetName("百威啤酒罐装");
+            legacyAlert.setDescription("近 7 日「百威啤酒罐装」累计仅售出 5 份，且易触发原料临期损耗。");
+            legacyAlert.setAiSuggestion("建议在“智能备货”中立即下调明日备货基线，并通过“一键营销”发起下午茶加价购或社群满减清库存活动。");
+            legacyAlert.setStatus(1);
+            savedLocal.clear();
+            savedLocal.add(legacyAlert);
+            when(alertMapper.delete(any())).thenAnswer(inv -> {
+                savedLocal.clear();
+                return 1;
+            });
+            when(alertMapper.selectCount(any())).thenReturn(1L);
+
+            dashboardService.scanAndListAlerts(25.0, false);
+            com.smartshop.entity.AnomalyAlert upgradedBeer = savedLocal.stream()
+                    .filter(a -> "百威啤酒罐装".equals(a.getTargetName()))
+                    .findFirst()
+                    .orElseThrow();
+            assertEquals(1, upgradedBeer.getStatus());
+            assertFalse(upgradedBeer.getAiSuggestion().contains("下午茶"));
+
+            // 3. 真实 MaaS 模式：仅发起 1 次批量调用即可为告警写入定制建议
+            savedLocal.clear();
+            when(maasClient.isRealMode()).thenReturn(true);
+            when(maasClient.chat(anyString(), anyString(), org.mockito.ArgumentMatchers.anyDouble()))
+                    .thenReturn(java.util.Optional.of("[{\"idx\":0,\"suggestion\":\"建议将百威啤酒罐装与招牌小龙虾组成晚市冰爽搭档套餐，加 9 元换购一罐提升桌均连带率。\"}]"));
+
+            dashboardService.scanAndListAlerts(25.0, true);
+            verify(maasClient, org.mockito.Mockito.times(1)).chat(anyString(), anyString(), org.mockito.ArgumentMatchers.anyDouble());
+            com.smartshop.entity.AnomalyAlert maasBeerAlert = savedLocal.stream()
+                    .filter(a -> "百威啤酒罐装".equals(a.getTargetName()))
+                    .findFirst()
+                    .orElseThrow();
+            assertTrue(maasBeerAlert.getAiSuggestion().contains("招牌小龙虾"));
+        } finally {
+            UserContext.clear();
+        }
+    }
 }

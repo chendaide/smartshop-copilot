@@ -3,9 +3,15 @@
     <!-- 顶部用户概览横幅 -->
     <section class="surface-card hero-banner">
       <div class="banner-left">
-        <div class="avatar-ring">
-          <img :src="storeAvatar" alt="用户头像" class="avatar-img" />
-        </div>
+        <button
+          type="button"
+          class="avatar-ring is-editable"
+          title="点击更换餐饮主题头像"
+          @click="openAvatarDialog"
+        >
+          <img :src="currentAvatarUrl" alt="用户头像" class="avatar-img" />
+          <span class="avatar-edit-pill">换头像</span>
+        </button>
         <div>
           <div class="name-row">
             <h1 class="user-name">{{ profile.nickname || profile.username || '门店主理人' }}</h1>
@@ -67,6 +73,24 @@
       </div>
 
       <el-form label-position="top" class="narrow-form">
+        <el-form-item label="餐饮主题头像">
+          <div class="inline-avatar-grid">
+            <button
+              v-for="item in AVATAR_PRESETS"
+              :key="item.key"
+              type="button"
+              class="avatar-choice"
+              :class="{ 'is-selected': profileForm.avatarKey === item.key }"
+              @click="profileForm.avatarKey = item.key"
+            >
+              <span class="avatar-choice-thumb">
+                <img :src="item.url" :alt="item.label" />
+              </span>
+              <span class="avatar-choice-name">{{ item.label }}</span>
+            </button>
+          </div>
+        </el-form-item>
+
         <div class="two-col">
           <el-form-item label="展示昵称">
             <el-input v-model="profileForm.nickname" placeholder="请输入昵称" />
@@ -243,23 +267,64 @@
         </button>
       </template>
     </el-dialog>
+
+    <!-- 餐饮主题头像选择弹窗 -->
+    <el-dialog v-model="avatarDialogVisible" title="选择您的餐饮头像" width="660px">
+      <p class="avatar-dialog-tip">
+        精选 12 款与极光玻璃工作台同色系的 3D 美食头像，切换后将实时同步至左侧门店导航与个人主页。
+      </p>
+      <div class="avatar-dialog-grid">
+        <button
+          v-for="item in AVATAR_PRESETS"
+          :key="item.key"
+          type="button"
+          class="avatar-card"
+          :class="{ 'is-selected': pendingAvatarKey === item.key }"
+          @click="pendingAvatarKey = item.key"
+        >
+          <span class="avatar-card-thumb">
+            <img :src="item.url" :alt="item.label" />
+            <span v-if="pendingAvatarKey === item.key" class="avatar-check-badge">✓</span>
+          </span>
+          <strong class="avatar-card-label">{{ item.label }}</strong>
+          <span class="avatar-card-scene">{{ item.scene }}</span>
+        </button>
+      </div>
+      <template #footer>
+        <button type="button" class="btn-ghost" @click="avatarDialogVisible = false">取消</button>
+        <button
+          type="button"
+          class="btn-ink"
+          :disabled="savingAvatar"
+          style="margin-left: 10px"
+          @click="confirmAvatarSelection"
+        >
+          {{ savingAvatar ? '保存中...' : '设为当前头像' }}
+        </button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { api } from '../api'
 import {
   authState,
   clearAuthSession,
+  currentStore,
   setCurrentStore,
   setStoresCache,
   updateUserProfileCache,
   type StoreItem
 } from '../stores/auth'
-const storeAvatar = '/store-avatar.png'
+import {
+  AVATAR_PRESETS,
+  resolveActiveAvatarKey,
+  resolveUserAvatarUrl
+} from '../utils/avatars'
 
 const router = useRouter()
 const route = useRoute()
@@ -269,8 +334,17 @@ const activeTab = ref<'stores' | 'profile' | 'security'>('stores')
 const profile = ref<any>({})
 const stores = ref<StoreItem[]>([])
 
+const avatarDialogVisible = ref(false)
+const pendingAvatarKey = ref('food-salad')
+const savingAvatar = ref(false)
+
+const currentAvatarUrl = computed(() =>
+  resolveUserAvatarUrl(profile.value?.avatarKey ?? authState.user?.avatarKey, currentStore.value?.industryType)
+)
+
 const savingProfile = ref(false)
 const profileForm = reactive({
+  avatarKey: 'food-salad',
   nickname: '',
   role: '',
   phone: '',
@@ -303,20 +377,45 @@ const loadAll = async () => {
   loading.value = true
   try {
     const [p, s] = await Promise.all([api.getUserProfile(), api.getStores()])
+    stores.value = s as StoreItem[]
+    setStoresCache(stores.value)
+
     profile.value = p
+    profileForm.avatarKey = resolveActiveAvatarKey(p.avatarKey, currentStore.value?.industryType)
     profileForm.nickname = p.nickname || ''
     profileForm.role = p.role || ''
     profileForm.phone = p.phone || ''
     profileForm.email = p.email || ''
     profileForm.bio = p.bio || ''
     updateUserProfileCache(p)
-
-    stores.value = s as StoreItem[]
-    setStoresCache(stores.value)
   } catch (err: any) {
     ElMessage.error(err.message)
   } finally {
     loading.value = false
+  }
+}
+
+const openAvatarDialog = () => {
+  pendingAvatarKey.value = resolveActiveAvatarKey(
+    profile.value?.avatarKey ?? authState.user?.avatarKey,
+    currentStore.value?.industryType
+  )
+  avatarDialogVisible.value = true
+}
+
+const confirmAvatarSelection = async () => {
+  savingAvatar.value = true
+  try {
+    const updated = await api.updateUserProfile({ avatarKey: pendingAvatarKey.value })
+    profile.value = updated
+    profileForm.avatarKey = resolveActiveAvatarKey(updated.avatarKey, currentStore.value?.industryType)
+    updateUserProfileCache(updated)
+    avatarDialogVisible.value = false
+    ElMessage.success('已更换餐饮头像')
+  } catch (err: any) {
+    ElMessage.error(err?.message || '更换头像失败')
+  } finally {
+    savingAvatar.value = false
   }
 }
 
@@ -490,13 +589,47 @@ onMounted(() => {
 }
 
 .avatar-ring {
-  width: 68px;
-  height: 68px;
+  position: relative;
+  width: 72px;
+  height: 72px;
+  padding: 0;
   border-radius: 50%;
   overflow: hidden;
-  border: 3px solid rgba(255, 255, 255, 0.95);
+  border: 3px solid rgba(255, 255, 255, 0.96);
   box-shadow: 0 8px 22px rgba(37, 99, 235, 0.16);
+  background: transparent;
   flex-shrink: 0;
+}
+
+.avatar-ring.is-editable {
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.avatar-ring.is-editable:hover {
+  transform: translateY(-1px) scale(1.03);
+  box-shadow: 0 10px 26px rgba(37, 99, 235, 0.24);
+}
+
+.avatar-edit-pill {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 2px 0 3px;
+  background: rgba(15, 23, 42, 0.56);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  text-align: center;
+  opacity: 0.92;
+  transition: opacity 0.18s ease, background-color 0.18s ease;
+}
+
+.avatar-ring.is-editable:hover .avatar-edit-pill {
+  background: rgba(37, 99, 235, 0.85);
+  opacity: 1;
 }
 
 .avatar-img {
@@ -688,10 +821,150 @@ onMounted(() => {
   color: var(--ink-muted);
 }
 
+.inline-avatar-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.avatar-choice {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 6px;
+  border-radius: 14px;
+  border: 1.5px solid rgba(148, 163, 184, 0.24);
+  background: rgba(255, 255, 255, 0.72);
+  cursor: pointer;
+  transition: border-color 0.16s ease, box-shadow 0.16s ease, transform 0.16s ease;
+}
+
+.avatar-choice:hover {
+  transform: translateY(-2px);
+  border-color: rgba(37, 99, 235, 0.45);
+}
+
+.avatar-choice.is-selected {
+  border-color: #2563eb;
+  background: rgba(239, 246, 255, 0.92);
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.15);
+}
+
+.avatar-choice-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid #ffffff;
+  box-shadow: 0 4px 10px rgba(15, 23, 42, 0.08);
+}
+
+.avatar-choice-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.avatar-choice-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-primary);
+  white-space: nowrap;
+}
+
+.avatar-dialog-tip {
+  margin: 0 0 14px;
+  font-size: 13px;
+  color: var(--ink-secondary);
+}
+
+.avatar-dialog-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.avatar-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 12px 8px;
+  border-radius: 16px;
+  border: 1.5px solid rgba(148, 163, 184, 0.24);
+  background: rgba(248, 250, 252, 0.8);
+  cursor: pointer;
+  transition: border-color 0.16s ease, background-color 0.16s ease, transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.avatar-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(37, 99, 235, 0.45);
+  background: #ffffff;
+}
+
+.avatar-card.is-selected {
+  border-color: #2563eb;
+  background: rgba(239, 246, 255, 0.92);
+  box-shadow: 0 8px 20px rgba(37, 99, 235, 0.16);
+}
+
+.avatar-card-thumb {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: 50%;
+  border: 3px solid #ffffff;
+  box-shadow: 0 6px 16px rgba(15, 23, 42, 0.1);
+}
+
+.avatar-card-thumb img {
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  object-fit: cover;
+  display: block;
+}
+
+.avatar-check-badge {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #2563eb;
+  color: #ffffff;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px solid #ffffff;
+}
+
+.avatar-card-label {
+  margin-top: 2px;
+  font-size: 13.5px;
+  color: var(--ink-primary);
+}
+
+.avatar-card-scene {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
 @media (max-width: 960px) {
   .stores-grid,
   .two-col {
     grid-template-columns: 1fr;
+  }
+
+  .inline-avatar-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
   }
 }
 </style>

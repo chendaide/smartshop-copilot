@@ -90,17 +90,16 @@
 
         <!-- 门店快速切换与个人中心入口（点击弹出毛玻璃菜单） -->
         <el-popover
-          :visible="storeMenuOpen"
+          ref="storePopoverRef"
           placement="top-start"
           :width="256"
           trigger="click"
           popper-class="store-switcher-popover"
-          @update:visible="storeMenuOpen = $event"
         >
           <template #reference>
             <div class="profile-row is-clickable" title="点击切换门店或进入个人中心">
               <div class="profile-avatar">
-                <img :src="storeAvatar" :alt="currentStore?.storeName || '门店头像'" class="profile-avatar-img" />
+                <img :src="userAvatarUrl" :alt="currentStore?.storeName || '门店头像'" class="profile-avatar-img" />
               </div>
               <div class="profile-info">
                 <div class="profile-name-row">
@@ -196,12 +195,12 @@
 
           <!-- 经营异常通知中心弹窗 -->
           <el-popover
-            :visible="notifyMenuOpen"
+            ref="notifyPopoverRef"
             placement="bottom-end"
             :width="360"
             trigger="click"
             popper-class="notify-popover"
-            @update:visible="handleNotifyToggle"
+            @before-enter="loadNotificationAlerts(false)"
           >
             <template #reference>
               <button class="icon-btn" type="button" title="经营异常通知中心">
@@ -305,14 +304,18 @@ import {
   setStoresCache,
   updateUserProfileCache
 } from './stores/auth'
+import { resolveUserAvatarUrl } from './utils/avatars'
+
 const brandLogo = '/brand-logo.png'
-const storeAvatar = '/store-avatar.png'
+const userAvatarUrl = computed(() =>
+  resolveUserAvatarUrl(authState.user?.avatarKey, currentStore.value?.industryType)
+)
 
 const router = useRouter()
 const route = useRoute()
 const mobileMenuOpen = ref(false)
-const storeMenuOpen = ref(false)
-const notifyMenuOpen = ref(false)
+const storePopoverRef = ref<{ hide?: () => void } | null>(null)
+const notifyPopoverRef = ref<{ hide?: () => void } | null>(null)
 const notifyLoading = ref(false)
 const quickQuery = ref('')
 const alertList = ref<any[]>([])
@@ -436,13 +439,6 @@ const loadNotificationAlerts = async (forceRescan = false) => {
   }
 }
 
-const handleNotifyToggle = (visible: boolean) => {
-  notifyMenuOpen.value = visible
-  if (visible) {
-    loadNotificationAlerts(false)
-  }
-}
-
 const handleQuickResolveAlert = async (item: any) => {
   try {
     await api.resolveAlert(item.id)
@@ -456,7 +452,7 @@ const handleQuickResolveAlert = async (item: any) => {
 }
 
 const goToAlertsSection = async () => {
-  notifyMenuOpen.value = false
+  notifyPopoverRef.value?.hide()
   if (route.path !== '/dashboard') {
     await router.push('/dashboard')
     await nextTick()
@@ -469,7 +465,7 @@ const goToAlertsSection = async () => {
 }
 
 const handleSwitchStore = (storeId: number, storeName: string) => {
-  storeMenuOpen.value = false
+  storePopoverRef.value?.hide()
   if (storeId === authState.currentStoreId) return
   setCurrentStore(storeId)
   ElMessage.success(`已切换至「${storeName}」`)
@@ -477,18 +473,18 @@ const handleSwitchStore = (storeId: number, storeName: string) => {
 }
 
 const goNewStore = () => {
-  storeMenuOpen.value = false
+  storePopoverRef.value?.hide()
   router.push({ path: '/profile', query: { tab: 'stores', action: 'new-store' } })
 }
 
 const goProfile = () => {
-  storeMenuOpen.value = false
+  storePopoverRef.value?.hide()
   router.push('/profile')
 }
 
 const handleLogout = () => {
-  storeMenuOpen.value = false
-  notifyMenuOpen.value = false
+  storePopoverRef.value?.hide()
+  notifyPopoverRef.value?.hide()
   alertList.value = []
   clearAuthSession()
   ElMessage.success('已安全退出登录')
@@ -861,16 +857,16 @@ onMounted(() => {
 }
 
 .profile-avatar {
-  width: 38px;
-  height: 38px;
+  width: 40px;
+  height: 40px;
   border-radius: 50%;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  border: 2px solid rgba(255, 255, 255, 0.95);
-  box-shadow: 0 5px 14px rgba(15, 65, 52, 0.22), 0 0 0 1px rgba(16, 185, 129, 0.22);
+  border: 2px solid rgba(255, 255, 255, 0.96);
+  box-shadow: 0 5px 14px rgba(37, 99, 235, 0.14), 0 0 0 1px rgba(148, 163, 184, 0.2);
 }
 
 .profile-avatar-img {
