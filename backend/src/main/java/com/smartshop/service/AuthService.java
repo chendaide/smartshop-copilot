@@ -29,6 +29,10 @@ import java.util.Map;
 @RequiredArgsConstructor
 public class AuthService {
 
+    /** 系统保留的专用演示与迁移用户名（严禁普通注册或管理员引导占用）。 */
+    private static final String DEMO_USERNAME = "demo";
+    private static final String LEGACY_OWNER_USERNAME = "legacy_owner";
+
     private final SysUserMapper sysUserMapper;
     private final StoreInfoMapper storeInfoMapper;
     private final JwtTokenService jwtTokenService;
@@ -51,6 +55,9 @@ public class AuthService {
 
         if (!StringUtils.hasText(username) || username.length() < 3 || username.length() > 32) {
             throw new IllegalArgumentException("用户名长度需在 3~32 位之间");
+        }
+        if (isReservedSystemUsername(username)) {
+            throw new IllegalArgumentException("该用户名为系统保留演示/迁移账号，请更换其他用户名");
         }
         if (!StringUtils.hasText(password) || password.length() < 6) {
             throw new IllegalArgumentException("密码长度不能少于 6 位");
@@ -169,6 +176,13 @@ public class AuthService {
         if (demo != null && !Integer.valueOf(1).equals(demo.getStatus())) {
             throw new IllegalArgumentException("演示账号已被禁用，请使用正式账号登录");
         }
+        // 严格拒绝特权或非专用演示角色通过免密演示入口签发会话
+        if (demo == null
+                || UserContext.ROLE_ADMIN.equalsIgnoreCase(demo.getRoleCode())
+                || (!UserContext.ROLE_OWNER.equalsIgnoreCase(demo.getRoleCode())
+                && !"DEMO".equalsIgnoreCase(demo.getRoleCode()))) {
+            throw new IllegalArgumentException("安全拦截：免密演示入口禁止为特权或非演示身份签发会话");
+        }
         return buildAuthPayload(demo, null);
     }
 
@@ -238,6 +252,9 @@ public class AuthService {
         if (!StringUtils.hasText(username) || username.length() < 3 || username.length() > 32) {
             throw new IllegalStateException("安全拦截：ADMIN_BOOTSTRAP_USERNAME 长度必须在 3~32 位之间");
         }
+        if (isReservedSystemUsername(username)) {
+            throw new IllegalStateException("安全拦截：系统保留演示/迁移用户名（" + username + "）严禁作为平台超级管理员账号");
+        }
 
         String rawPassword = adminCfg.getPassword() == null ? "" : adminCfg.getPassword().trim();
         int minLength = jwtTokenService.isProductionLikeEnvironment() ? 12 : 8;
@@ -286,6 +303,10 @@ public class AuthService {
         defaultStore.setMarginThreshold(new BigDecimal("25.00"));
         defaultStore.setStatus(1);
         storeInfoMapper.insert(defaultStore);
+    }
+
+    private boolean isReservedSystemUsername(String username) {
+        return DEMO_USERNAME.equalsIgnoreCase(username) || LEGACY_OWNER_USERNAME.equalsIgnoreCase(username);
     }
 
     private String getStr(Map<String, Object> req, String key) {

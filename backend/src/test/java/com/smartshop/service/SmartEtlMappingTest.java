@@ -131,6 +131,7 @@ class SmartEtlMappingTest {
             return 1;
         });
         when(jdbcTemplate.batchUpdate(anyString(), anyList())).thenReturn(new int[]{1});
+        when(orderMapper.selectCount(any())).thenReturn(1L);
 
         Map<String, String> mapping = Map.of(
                 "orderNo", "order_no",
@@ -226,6 +227,7 @@ class SmartEtlMappingTest {
             return 1;
         });
         when(jdbcTemplate.batchUpdate(anyString(), anyList())).thenReturn(new int[]{1});
+        when(orderMapper.selectCount(any())).thenReturn(1L);
 
         Map<String, String> mapping = Map.of(
                 "orderNo", "order_no",
@@ -316,8 +318,10 @@ class SmartEtlMappingTest {
             b.setId(99L);
             return 1;
         });
-        // 模拟并发竞争下数据库层 INSERT IGNORE 因 uk_store_row_fp 原子去重返回 0 行
-        when(jdbcTemplate.batchUpdate(contains("INTO sales_order"), anyList())).thenReturn(new int[]{0});
+        // 模拟并发竞争下 Connector/J 将 ON DUPLICATE KEY UPDATE 无变化匹配计为 1，
+        // 但按当前 batch_id 回查库内实际落库订单数为 0，仍必须删除空批次且跳过新 SKU 建档
+        when(jdbcTemplate.batchUpdate(contains("INTO sales_order"), anyList())).thenReturn(new int[]{1});
+        when(orderMapper.selectCount(any())).thenReturn(0L);
 
         Map<String, Object> req = Map.of(
                 "fileName", "concurrent_retry.csv",

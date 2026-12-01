@@ -1253,8 +1253,9 @@ public class DataImportService {
 
     /**
      * 通过 ON DUPLICATE KEY UPDATE id = id + UNIQUE KEY uk_store_row_fp (store_id, row_fingerprint)
-     * 仅对行指纹唯一键冲突执行原子跳过，同时保留严格 SQL 模式拦截任何越界/类型异常，
-     * 并精确返回实际写入成功的行数。
+     * 仅对行指纹唯一键冲突执行原子跳过，同时保留严格 SQL 模式拦截任何越界/类型异常；
+     * 写完后直接以数据库内当前 (store_id, batch_id) 实际关联订单数为准返回真实入库行数，
+     * 彻底屏蔽 Connector/J 在不同 useAffectedRows 配置下把无变化匹配计为 1 的差异。
      */
     private int batchInsertOrdersAtomically(Long storeId, Long batchId, List<Object[]> orderArgsWithBatch) {
         String sql = "INSERT INTO sales_order (store_id, batch_id, order_no, sale_date, sale_hour, channel, "
@@ -1262,7 +1263,6 @@ public class DataImportService {
                 + "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) "
                 + "ON DUPLICATE KEY UPDATE id = id";
         int totalAffected = 0;
-        boolean hasUnknownCount = false;
         for (int from = 0; from < orderArgsWithBatch.size(); from += BATCH_SIZE) {
             int to = Math.min(from + BATCH_SIZE, orderArgsWithBatch.size());
             int[] counts = jdbcTemplate.batchUpdate(sql, orderArgsWithBatch.subList(from, to));
@@ -1270,19 +1270,18 @@ public class DataImportService {
                 for (int c : counts) {
                     if (c >= 0) {
                         totalAffected += c;
-                    } else if (c == Statement.SUCCESS_NO_INFO) {
-                        hasUnknownCount = true;
                     }
                 }
             }
         }
-        if (hasUnknownCount && batchId != null) {
+        // 以数据库当前批次实际落库关联行数为唯一真相源（唯一键冲突的行保持原批次 batch_id，不会被计入本批次）
+        if (batchId != null && salesOrderMapper != null) {
             Long dbCount = salesOrderMapper.selectCount(
                     new LambdaQueryWrapper<SalesOrder>()
                             .eq(SalesOrder::getStoreId, storeId)
                             .eq(SalesOrder::getBatchId, batchId)
             );
-            return dbCount == null ? totalAffected : dbCount.intValue();
+            return dbCount == null ? 0 : dbCount.intValue();
         }
         return totalAffected;
     }

@@ -312,4 +312,37 @@ class AuthSecurityTest {
             UserContext.clear();
         }
     }
+
+    @Test
+    void shouldRejectPrivilegedAccountOnDemoLoginAndReserveDemoUsername() {
+        SysUserMapper userMapper = mock(SysUserMapper.class);
+        StoreInfoMapper storeMapper = mock(StoreInfoMapper.class);
+        SmartShopProperties props = new SmartShopProperties();
+        props.getJwt().setSecret("test-strong-secret-key-for-demo-guard-2026");
+        JwtTokenService jwtService = new JwtTokenService(props);
+        AuthService authService = new AuthService(userMapper, storeMapper, jwtService, null, props);
+
+        // 1. 注册接口必须拒绝占用系统保留演示用户名 demo
+        assertThrows(IllegalArgumentException.class, () -> authService.register(Map.of(
+                "username", "demo",
+                "password", "Strong#Pass2026",
+                "storeName", "伪装门店"
+        )));
+
+        // 2. 管理员引导配置必须拒绝占用系统保留演示用户名 demo
+        props.getAdmin().setBootstrapEnabled(true);
+        props.getAdmin().setUsername("demo");
+        props.getAdmin().setPassword("Prod#Admin!948271");
+        assertThrows(IllegalStateException.class, authService::bootstrapAdminIfConfigured);
+
+        // 3. 若库中 demo 账号被篡改为 ADMIN 特权角色，免密演示登录必须拒绝签发会话
+        SysUser tamperedAdmin = new SysUser();
+        tamperedAdmin.setId(1L);
+        tamperedAdmin.setUsername("demo");
+        tamperedAdmin.setRoleCode(UserContext.ROLE_ADMIN);
+        tamperedAdmin.setStatus(1);
+        when(userMapper.selectOne(any())).thenReturn(tamperedAdmin);
+        IllegalArgumentException ex = assertThrows(IllegalArgumentException.class, authService::demoLogin);
+        assertTrue(ex.getMessage().contains("安全拦截"));
+    }
 }
