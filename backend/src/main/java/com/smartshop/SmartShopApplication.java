@@ -3,6 +3,7 @@ package com.smartshop;
 import org.mybatis.spring.annotation.MapperScan;
 import org.springframework.boot.SpringApplication;
 import org.springframework.boot.autoconfigure.SpringBootApplication;
+import org.springframework.scheduling.annotation.EnableScheduling;
 
 /**
  * 智店副驾后端应用启动类。
@@ -11,6 +12,7 @@ import org.springframework.boot.autoconfigure.SpringBootApplication;
  * 默认监听 8080 端口，采用 Spring Boot 3 单类启动方式。</p>
  */
 @SpringBootApplication
+@EnableScheduling
 @MapperScan("com.smartshop.mapper")
 public class SmartShopApplication {
 

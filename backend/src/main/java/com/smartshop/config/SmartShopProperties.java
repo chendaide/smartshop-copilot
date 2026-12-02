@@ -30,6 +30,37 @@ public class SmartShopProperties {
     /** 平台超级管理员显式引导配置组（默认关闭，禁止使用源码公开固定密码）。 */
     private Admin admin = new Admin();
 
+    /** Text-to-SQL 执行边界与可选独立只读数据源配置组。 */
+    private AiSql aiSql = new AiSql();
+
+    /**
+     * Text-to-SQL 执行边界与独立只读数据库账号配置组。
+     */
+    @Getter
+    @Setter
+    public static class AiSql {
+
+        /** 单条 AI SQL 执行超时时间（秒，默认 5 秒）。 */
+        private int queryTimeoutSeconds = 5;
+
+        /** 单条 AI SQL 最大返回行数（默认 100 行）。 */
+        private int maxRows = 100;
+
+        /** 可选独立只读数据源 JDBC URL（留空时复用主库 URL）。 */
+        private String readonlyUrl = "";
+
+        /** 可选独立只读数据库用户名（仅授 SELECT 权限，云端对外部署强烈推荐）。 */
+        private String readonlyUsername = "";
+
+        /** 可选独立只读数据库密码。 */
+        private String readonlyPassword = "";
+
+        /** 是否配置了独立只读数据库账号。 */
+        public boolean hasDedicatedReadonlyAccount() {
+            return StringUtils.hasText(readonlyUsername);
+        }
+    }
+
     /**
      * 平台超级管理员显式引导配置组。
      */

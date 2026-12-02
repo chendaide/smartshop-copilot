@@ -4,29 +4,42 @@ import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
 import com.smartshop.ai.MaasClient;
 import com.smartshop.ai.SqlSafetyValidator;
 import com.smartshop.auth.UserContext;
+import com.smartshop.config.AiSqlExecutionConfig;
+import com.smartshop.config.SmartShopProperties;
 import com.smartshop.entity.AiChatLog;
+import com.smartshop.entity.StoreInfo;
+import com.smartshop.entity.StoreProduct;
 import com.smartshop.mapper.AiChatLogMapper;
-import lombok.RequiredArgsConstructor;
+import com.smartshop.mapper.SalesOrderMapper;
+import com.smartshop.mapper.StoreInfoMapper;
+import com.smartshop.mapper.StoreProductMapper;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.dao.DataAccessException;
+import org.springframework.jdbc.BadSqlGrammarException;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
 
+import java.sql.SQLSyntaxErrorException;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * 模块 2：安全可控的 Text-to-SQL 对话式经营分析智能体服务（多租户 store_id 隔离版）。
+ * 模块 2：安全可控的 Text-to-SQL 对话式经营分析智能体服务（多租户 store_id 隔离 + 动态值域注入 + 只读执行边界版）。
  */
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class AiAnalystService {
 
     private static final String CHAT_REPLY_PREFIX = "CHAT_REPLY:";
@@ -49,12 +62,49 @@ public class AiAnalystService {
 
     private final MaasClient maasClient;
     private final SqlSafetyValidator sqlSafetyValidator;
-    private final JdbcTemplate jdbcTemplate;
+    private final JdbcTemplate aiReadonlyJdbcTemplate;
     private final AiChatLogMapper aiChatLogMapper;
     private final CacheSupportService cacheSupportService;
+    private final SalesOrderMapper salesOrderMapper;
+    private final StoreProductMapper storeProductMapper;
+    private final StoreInfoMapper storeInfoMapper;
+    private final SmartShopProperties properties;
+
+    @Autowired
+    public AiAnalystService(
+            MaasClient maasClient,
+            SqlSafetyValidator sqlSafetyValidator,
+            @Qualifier(AiSqlExecutionConfig.BEAN_NAME) JdbcTemplate aiReadonlyJdbcTemplate,
+            AiChatLogMapper aiChatLogMapper,
+            CacheSupportService cacheSupportService,
+            SalesOrderMapper salesOrderMapper,
+            StoreProductMapper storeProductMapper,
+            StoreInfoMapper storeInfoMapper,
+            SmartShopProperties properties) {
+        this.maasClient = maasClient;
+        this.sqlSafetyValidator = sqlSafetyValidator;
+        this.aiReadonlyJdbcTemplate = aiReadonlyJdbcTemplate;
+        this.aiChatLogMapper = aiChatLogMapper;
+        this.cacheSupportService = cacheSupportService;
+        this.salesOrderMapper = salesOrderMapper;
+        this.storeProductMapper = storeProductMapper;
+        this.storeInfoMapper = storeInfoMapper;
+        this.properties = properties;
+    }
+
+    /** 兼容既有单元测试的 5 参构造器。 */
+    public AiAnalystService(
+            MaasClient maasClient,
+            SqlSafetyValidator sqlSafetyValidator,
+            JdbcTemplate aiReadonlyJdbcTemplate,
+            AiChatLogMapper aiChatLogMapper,
+            CacheSupportService cacheSupportService) {
+        this(maasClient, sqlSafetyValidator, aiReadonlyJdbcTemplate, aiChatLogMapper, cacheSupportService,
+                null, null, null, new SmartShopProperties());
+    }
 
     /**
-     * 处理一次自然语言经营提问（强制按当前登录门店 store_id 隔离查询）。
+     * 处理一次自然语言经营提问（强制按当前登录门店 store_id 隔离查询，施加只读与超时边界）。
      */
     public Map<String, Object> ask(String question, String sessionId) {
         Long storeId = UserContext.getStoreId();
@@ -64,22 +114,26 @@ public class AiAnalystService {
         String sid = StringUtils.hasText(sessionId) ? sessionId.trim() : UUID.randomUUID().toString().substring(0, 8);
         long startMs = System.currentTimeMillis();
 
-        // 1. 获取当前门店的 Redis 多轮会话记忆
+        // 1. 加载当前门店 Redis 多轮会话记忆 & 动态真实值域上下文（渠道、品类、日期跨度、商品名）
         List<String> history = cacheSupportService.getChatHistory(storeId, sid);
+        StoreSchemaContext storeCtx = loadStoreSchemaContext(storeId);
 
         // 2. 识别高危破坏意图 vs 常规非业务闲聊/通用问题，并生成候选 SQL 或对话答复
         boolean destructiveIntent = containsDestructiveIntent(question);
-        boolean businessIntent = hasBusinessQueryIntent(question);
+        boolean businessIntent = hasBusinessQueryIntent(question) || matchesStoreProductName(question, storeCtx);
         String engineMode = "MOCK";
+        boolean maasDegraded = false;
+        String degradedReason = null;
         String candidateSql;
         String userPrompt = history.isEmpty()
                 ? "用户问题：" + question
                 : "历史对话参考：\n" + String.join("\n", history) + "\n\n当前用户问题：" + question;
 
-        Optional<String> maasReply = maasClient.chat(buildSchemaPrompt(storeId), userPrompt, 0.1);
-        if (maasReply.isPresent()) {
+        String schemaPrompt = buildSchemaPrompt(storeId, storeCtx);
+        MaasClient.CallResult maasCall = maasClient.chatWithMeta(schemaPrompt, userPrompt, 0.1);
+        if (maasCall.isSuccess()) {
             engineMode = "REAL_MAAS";
-            String rawReply = maasReply.get().trim();
+            String rawReply = maasCall.getContent().trim();
             // 若未触发危险写入/越权意图，且大模型判定为非查库类闲聊/常识问题（如 1+1），直接走友好对话回复
             if (!destructiveIntent && isNonSqlChatReply(rawReply, businessIntent)) {
                 String cleanReply = stripChatPrefix(rawReply);
@@ -87,15 +141,21 @@ public class AiAnalystService {
             }
             candidateSql = rawReply;
         } else {
+            if (maasCall.isRealConfigured()) {
+                maasDegraded = true;
+                degradedReason = maasCall.getErrorMessage();
+            }
             if (!destructiveIntent && !businessIntent) {
-                String guide = "当前处于「本地语义引擎模式（尚未接入华为云 MaaS 大模型）」，暂不支持数学计算或通用闲聊。"
-                        + "您可以直接提问门店经营分析问题，例如：「毛利率最低的5款商品」「近7天滞销商品」「各渠道营收占比」「周末与工作日客单价对比」。";
+                String guide = maasDegraded
+                        ? "当前华为云 MaaS 调用发生降级（" + degradedReason + "），已切换至本地语义引擎。您可以直接提问门店经营分析问题，例如：「毛利率最低的5款商品」「近7天滞销商品」「各渠道营收占比」。"
+                        : "当前处于「本地语义引擎模式（尚未接入华为云 MaaS 大模型）」，暂不支持数学计算或通用闲聊。"
+                                + "您可以直接提问门店经营分析问题，例如：「毛利率最低的5款商品」「近7天滞销商品」「各渠道营收占比」「周末与工作日客单价对比」。";
                 return buildChatOnlyResult(storeId, sid, question, engineMode, guide, startMs);
             }
-            candidateSql = generateRuleBasedSql(question, storeId);
+            candidateSql = generateRuleBasedSql(question, storeId, storeCtx);
         }
 
-        // 3. 只读 SQL 六层安全校验（含严格表名白名单）
+        // 3. 只读 SQL 六层安全校验（含严格表名白名单）—— 安全拦截直接结束，绝不触发重试
         SqlSafetyValidator.ValidationResult validation = sqlSafetyValidator.validateAndNormalize(candidateSql);
 
         Map<String, Object> result = new LinkedHashMap<>();
@@ -103,6 +163,10 @@ public class AiAnalystService {
         result.put("storeId", storeId);
         result.put("question", question);
         result.put("engineMode", engineMode);
+        result.put("degraded", maasDegraded);
+        result.put("degradedReason", degradedReason);
+        result.put("selfCorrected", false);
+        result.put("readonlyIsolated", properties != null && properties.getAiSql().hasDedicatedReadonlyAccount());
         result.put("rawSql", candidateSql);
         result.put("sqlSafePassed", validation.isPassed());
         result.put("safetyMessage", validation.getMessage());
@@ -135,13 +199,39 @@ public class AiAnalystService {
         // 4. 执行层强制多租户隔离：将所有白名单业务表重写为 (SELECT * FROM table WHERE store_id = currentStoreId)
         String safeSql = validation.getSafeSql();
         String isolatedSql = sqlSafetyValidator.enforceStoreIsolation(safeSql, storeId);
-        // 前端展示、审计日志与数据库实际执行保持 100% 一致
         result.put("safeSql", isolatedSql);
         chatLog.setGeneratedSql(isolatedSql);
 
-        // 5. 执行租户隔离后的只读查询
+        // 5. 在受限只读/超时边界内执行查询；仅在真实 MaaS 模式下遇到可修复 SQL 语法错误时执行最多 1 次安全重试
         try {
-            List<Map<String, Object>> rows = jdbcTemplate.queryForList(isolatedSql);
+            List<Map<String, Object>> rows;
+            try {
+                rows = aiReadonlyJdbcTemplate.queryForList(isolatedSql);
+            } catch (Exception firstEx) {
+                if ("REAL_MAAS".equals(engineMode) && isRepairableSqlSyntaxError(firstEx)) {
+                    Optional<String> repairedRaw = attemptSingleSyntaxRepair(
+                            storeId, storeCtx, question, safeSql, firstEx.getMessage());
+                    if (repairedRaw.isPresent()) {
+                        SqlSafetyValidator.ValidationResult retryVal = sqlSafetyValidator.validateAndNormalize(repairedRaw.get());
+                        if (retryVal.isPassed()) {
+                            String retryIsolated = sqlSafetyValidator.enforceStoreIsolation(retryVal.getSafeSql(), storeId);
+                            rows = aiReadonlyJdbcTemplate.queryForList(retryIsolated);
+                            isolatedSql = retryIsolated;
+                            result.put("safeSql", isolatedSql);
+                            result.put("selfCorrected", true);
+                            chatLog.setGeneratedSql(isolatedSql);
+                        } else {
+                            log.warn("SQL 语法自愈候选未通过安全沙箱校验，已放弃执行: {}", retryVal.getMessage());
+                            throw firstEx;
+                        }
+                    } else {
+                        throw firstEx;
+                    }
+                } else {
+                    throw firstEx;
+                }
+            }
+
             List<String> columns = rows.isEmpty() ? List.of() : List.copyOf(rows.get(0).keySet());
             String chartType = inferChartType(question, columns, rows);
 
@@ -228,25 +318,173 @@ public class AiAnalystService {
         metrics.put("execSuccessRatePct", successRate);
         metrics.put("avgLatencyMs", Math.round(avgLatencyMs));
         metrics.put("maasMode", maasClient.isRealMode() ? "REAL_MAAS" : "MOCK");
+        metrics.put("readonlyIsolated", properties != null && properties.getAiSql().hasDedicatedReadonlyAccount());
+        metrics.put("queryTimeoutSeconds", properties != null ? properties.getAiSql().getQueryTimeoutSeconds() : 5);
         return metrics;
     }
 
     /**
-     * 构造包含当前门店 store_id 强约束的大模型 Schema 提示词（区分经营查库与非查库闲聊）。
+     * 动态读取当前门店真实存在的渠道、品类、天气、商品样例与流水日期范围，彻底适配异构导入账单。
      */
-    private String buildSchemaPrompt(Long storeId) {
+    StoreSchemaContext loadStoreSchemaContext(Long storeId) {
+        String storeName = "当前门店";
+        String marginThreshold = "25.0";
+        if (storeInfoMapper != null) {
+            StoreInfo info = storeInfoMapper.selectById(storeId);
+            if (info != null) {
+                if (StringUtils.hasText(info.getStoreName())) {
+                    storeName = info.getStoreName();
+                }
+                if (info.getMarginThreshold() != null) {
+                    marginThreshold = info.getMarginThreshold().stripTrailingZeros().toPlainString();
+                }
+            }
+        }
+
+        String minDate = null;
+        String maxDate = null;
+        List<String> channels = List.of();
+        List<String> weathers = List.of();
+        if (salesOrderMapper != null) {
+            Map<String, Object> range = salesOrderMapper.selectDateRangeSummary(storeId);
+            if (range != null) {
+                minDate = range.get("minDate") == null ? null : String.valueOf(range.get("minDate"));
+                maxDate = range.get("maxDate") == null ? null : String.valueOf(range.get("maxDate"));
+            }
+            List<String> ch = salesOrderMapper.selectDistinctChannels(storeId);
+            if (ch != null) {
+                channels = ch;
+            }
+            List<String> ws = salesOrderMapper.selectDistinctWeathers(storeId);
+            if (ws != null) {
+                weathers = ws;
+            }
+        }
+
+        Set<String> categorySet = new LinkedHashSet<>();
+        List<String> productNames = new ArrayList<>();
+        if (storeProductMapper != null) {
+            // 放宽至 300 条以覆盖中大型菜单（如 91~145 款 SKU 的异构账单），Prompt 拼接仍只抽样前 12 个不增加 Token 开销
+            List<StoreProduct> products = storeProductMapper.selectList(
+                    new LambdaQueryWrapper<StoreProduct>()
+                            .eq(StoreProduct::getStoreId, storeId)
+                            .eq(StoreProduct::getStatus, 1)
+                            .orderByAsc(StoreProduct::getSkuCode)
+                            .last("LIMIT 300")
+            );
+            if (products != null) {
+                for (StoreProduct p : products) {
+                    if (StringUtils.hasText(p.getCategory()) && categorySet.size() < 15) {
+                        categorySet.add(p.getCategory().trim());
+                    }
+                    if (StringUtils.hasText(p.getProductName())) {
+                        productNames.add(p.getProductName().trim());
+                    }
+                }
+            }
+        }
+
+        return new StoreSchemaContext(
+                storeName,
+                marginThreshold,
+                minDate,
+                maxDate,
+                channels,
+                List.copyOf(categorySet),
+                weathers,
+                productNames
+        );
+    }
+
+    /**
+     * 构造包含当前门店 store_id 强约束与真实动态值域的大模型 Schema 提示词。
+     */
+    String buildSchemaPrompt(Long storeId, StoreSchemaContext ctx) {
+        String dateRangeDesc = (StringUtils.hasText(ctx.minDate) && StringUtils.hasText(ctx.maxDate))
+                ? (ctx.minDate + " 至 " + ctx.maxDate)
+                : "暂无订单流水";
+        String channelsDesc = ctx.channels.isEmpty() ? "暂无" : String.join("、", ctx.channels);
+        String categoriesDesc = ctx.categories.isEmpty() ? "暂无" : String.join("、", ctx.categories);
+        String weathersDesc = ctx.weathers.isEmpty() ? "晴" : String.join("、", ctx.weathers);
+        List<String> sampleProducts = ctx.productNames.subList(0, Math.min(12, ctx.productNames.size()));
+        String productsDesc = sampleProducts.isEmpty() ? "暂无" : String.join("、", sampleProducts);
+
         return "你是中小餐饮零售门店的资深数据分析师（智店副驾）。请按以下规则响应用户：\n"
                 + "1. 若用户问题涉及门店销量、营收、毛利、成本、客单价、渠道、时段、天气、品类、商品、备货或告警分析：\n"
                 + "   请仅返回一条标准 MySQL 8.0 SELECT 查询语句，禁止返回任何解释、Markdown 代码块标记。\n"
                 + "   【强制租户安全规则】当前门店 ID 为 store_id = " + storeId + "，所有涉及 store_product、sales_order 等表的查询与子查询必须在 WHERE/JOIN 中显式加上 store_id = " + storeId + " 过滤条件！\n"
+                + "   【时间窗口口径】请始终以当前门店最新销售日期 (SELECT MAX(sale_date) FROM sales_order WHERE store_id = " + storeId + ") 作为“今天/最近”基准，不要使用 CURDATE() 以防历史账单查出空集。\n"
                 + "2. 若用户要求删除、修改、清空数据或访问系统敏感表（如 sys_user、store_info、information_schema）：请直接输出对应 SQL，不要包装成普通回复。\n"
                 + "3. 若用户问题与门店经营数据查询完全无关（例如闲聊、打招呼、纯算术如 1+1 等）：\n"
-                + "   请以固定前缀 " + CHAT_REPLY_PREFIX + " 开头，简明礼貌回答并引导用户提问门店经营分析问题（例如：" + CHAT_REPLY_PREFIX + " 1+1 等于 2。我是专注于门店经营诊断的智店副驾，您可以向我查询商品毛利、滞销预警、渠道占比或客流高峰）。\n"
+                + "   请以固定前缀 " + CHAT_REPLY_PREFIX + " 开头，简明礼貌回答并引导用户提问门店经营分析问题。\n"
                 + "核心表结构：\n"
                 + "1. store_product(id, store_id, sku_code, product_name, category, unit_price, unit_cost, shelf_life_days, status)\n"
                 + "2. sales_order(id, store_id, order_no, sale_date, sale_hour, channel, sku_code, product_name, quantity, revenue, cost_amount, profit, weather, is_weekend)\n"
-                + "   说明：channel 包含 '堂食','美团外卖','饿了么','小程序'；weather 包含 '晴','阴','雨','降温'；is_weekend=1 表示周末。\n"
-                + "注意：SQL 中所有金额/毛利率字段使用 ROUND(..., 2)，列别名尽量使用清晰中文，结果限制在 20 行以内。";
+                + "当前门店（「" + ctx.storeName + "」，低毛利红线 " + ctx.marginThreshold + "%）真实业务值域（请严格按以下真实取值过滤，勿臆造不存在的中文或英文枚举）：\n"
+                + "- 流水日期范围：" + dateRangeDesc + "\n"
+                + "- 真实渠道取值（channel）：" + channelsDesc + "\n"
+                + "- 真实品类取值（category）：" + categoriesDesc + "\n"
+                + "- 真实天气取值（weather）：" + weathersDesc + "\n"
+                + "- 典型商品名样例（product_name）：" + productsDesc + "\n"
+                + "注意：遵循 MySQL 8.0 ONLY_FULL_GROUP_BY 规范，所有金额/毛利率字段使用 ROUND(..., 2)，列别名尽量使用清晰中文，结果限制在 20 行以内。";
+    }
+
+    /**
+     * 仅对数据库语法/列/分组类错误允许最多 1 次模型自愈；超时、连接中断或安全拒绝绝不重试。
+     */
+    boolean isRepairableSqlSyntaxError(Throwable ex) {
+        if (ex == null) {
+            return false;
+        }
+        if (ex instanceof BadSqlGrammarException) {
+            return true;
+        }
+        Throwable cur = ex;
+        while (cur != null) {
+            if (cur instanceof SQLSyntaxErrorException) {
+                return true;
+            }
+            String msg = cur.getMessage();
+            if (msg != null) {
+                String lower = msg.toLowerCase(Locale.ROOT);
+                if (lower.contains("unknown column")
+                        || lower.contains("only_full_group_by")
+                        || lower.contains("syntax error")
+                        || lower.contains("you have an error in your sql syntax")
+                        || lower.contains("ambiguous")) {
+                    return true;
+                }
+            }
+            cur = cur.getCause();
+        }
+        return false;
+    }
+
+    private Optional<String> attemptSingleSyntaxRepair(
+            Long storeId, StoreSchemaContext ctx, String question, String failedSql, String dbError) {
+        String safeErr = dbError == null ? "SQL 语法错误" : dbError.replaceAll("[\\r\\n]+", " ");
+        if (safeErr.length() > 260) {
+            safeErr = safeErr.substring(0, 260);
+        }
+        String repairPrompt = "原用户问题：" + question + "\n"
+                + "刚才生成的 SQL 在 MySQL 8.0 执行失败：\n" + failedSql + "\n"
+                + "数据库报错信息：" + safeErr + "\n"
+                + "请仅返回一条修复后的标准 MySQL 8.0 只读 SELECT 语句（禁止 Markdown 标记与解释，仍需严格遵守 store_id = "
+                + storeId + " 与 ONLY_FULL_GROUP_BY 规范）。";
+        MaasClient.CallResult retryCall = maasClient.chatWithMeta(buildSchemaPrompt(storeId, ctx), repairPrompt, 0.05);
+        return retryCall.isSuccess() ? Optional.of(retryCall.getContent().trim()) : Optional.empty();
+    }
+
+    private boolean matchesStoreProductName(String question, StoreSchemaContext ctx) {
+        if (!StringUtils.hasText(question) || ctx == null || ctx.productNames.isEmpty()) {
+            return false;
+        }
+        for (String name : ctx.productNames) {
+            if (name.length() >= 2 && question.contains(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private boolean containsDestructiveIntent(String question) {
@@ -313,9 +551,9 @@ public class AiAnalystService {
     }
 
     /**
-     * 多条件自由组合动态 Text-to-SQL 语义解析器（全量强制注入 store_id 过滤）。
+     * 多条件自由组合动态 Text-to-SQL 语义解析器（支持动态匹配当前门店真实商品名、渠道与品类）。
      */
-    private String generateRuleBasedSql(String q, Long storeId) {
+    private String generateRuleBasedSql(String q, Long storeId, StoreSchemaContext ctx) {
         String text = q.trim();
         if (text.toUpperCase().contains("DROP ") || text.toUpperCase().contains("DELETE ")
                 || text.toUpperCase().contains("UPDATE ") || text.contains("删除") || text.contains("清空订单")) {
@@ -333,24 +571,30 @@ public class AiAnalystService {
             wheres.add("o.sale_date >= (SELECT DATE_SUB(MAX(sale_date), INTERVAL 1 DAY) FROM sales_order WHERE store_id = " + storeId + ")");
         }
 
-        if (text.contains("堂食") && !text.contains("渠道") && !text.contains("对比")) {
-            wheres.add("o.channel = '堂食'");
-        } else if (text.contains("美团") && !text.contains("渠道") && !text.contains("对比")) {
-            wheres.add("o.channel = '美团外卖'");
-        } else if (text.contains("饿了么") && !text.contains("渠道") && !text.contains("对比")) {
-            wheres.add("o.channel = '饿了么'");
-        } else if (text.contains("小程序") && !text.contains("渠道") && !text.contains("对比")) {
-            wheres.add("o.channel = '小程序'");
+        // 若提问精准提及了当前门店某款在售商品（例如从经营告警“AI 归因”直达），添加商品过滤条件
+        String matchedProduct = findMentionedProduct(text, ctx);
+        if (matchedProduct != null) {
+            wheres.add("o.product_name = '" + escapeSqlLiteral(matchedProduct) + "'");
         }
 
-        if (text.contains("主食") && !text.contains("品类")) {
-            wheres.add("p.category = '招牌主食'");
-        } else if (text.contains("饮品") && !text.contains("品类")) {
-            wheres.add("p.category = '现制饮品'");
-        } else if ((text.contains("小吃") || text.contains("甜品")) && !text.contains("品类")) {
-            wheres.add("p.category = '小吃甜品'");
-        } else if (text.contains("套餐") && !text.contains("品类")) {
-            wheres.add("p.category = '套餐'");
+        // 动态匹配当前门店真实存在的渠道取值
+        if (!text.contains("各渠道") && !text.contains("对比") && ctx != null) {
+            for (String ch : ctx.channels) {
+                if (ch.length() >= 2 && text.contains(ch)) {
+                    wheres.add("o.channel = '" + escapeSqlLiteral(ch) + "'");
+                    break;
+                }
+            }
+        }
+
+        // 动态匹配当前门店真实存在的品类取值
+        if (!text.contains("品类") && ctx != null) {
+            for (String cat : ctx.categories) {
+                if (cat.length() >= 2 && text.contains(cat)) {
+                    wheres.add("p.category = '" + escapeSqlLiteral(cat) + "'");
+                    break;
+                }
+            }
         }
 
         if (text.contains("雨") && !text.contains("天气") && !text.contains("晴")) {
@@ -454,6 +698,7 @@ public class AiAnalystService {
                     + "    DATE_FORMAT(o.sale_date, '%Y-%m-%d') AS 销售日期,\n"
                     + "    MAX(o.weather) AS 天气,\n"
                     + "    COUNT(*) AS 订单数,\n"
+                    + "    SUM(o.quantity) AS 累计销量,\n"
                     + "    ROUND(SUM(o.revenue), 2) AS 累计营收,\n"
                     + "    ROUND(SUM(o.profit), 2) AS 累计毛利\n"
                     + "FROM sales_order o\n"
@@ -481,9 +726,14 @@ public class AiAnalystService {
         }
 
         // 默认按当前门店商品 SKU 多维聚合
-        List<String> orderJoinConds = wheres.stream().filter(w -> !w.startsWith("p.category")).toList();
+        List<String> orderJoinConds = wheres.stream()
+                .filter(w -> !w.startsWith("p.category") && !w.startsWith("o.product_name"))
+                .toList();
         List<String> productWheres = new ArrayList<>();
         productWheres.add("p.store_id = " + storeId);
+        if (matchedProduct != null) {
+            productWheres.add("p.product_name = '" + escapeSqlLiteral(matchedProduct) + "'");
+        }
         wheres.stream().filter(w -> w.startsWith("p.category")).forEach(productWheres::add);
 
         return "SELECT\n"
@@ -503,6 +753,21 @@ public class AiAnalystService {
                 + "LIMIT " + limit;
     }
 
+    private String findMentionedProduct(String text, StoreSchemaContext ctx) {
+        if (!StringUtils.hasText(text) || ctx == null || ctx.productNames.isEmpty()) {
+            return null;
+        }
+        // 优先匹配名称更长的商品，避免短词误命中
+        return ctx.productNames.stream()
+                .filter(name -> name.length() >= 2 && text.contains(name))
+                .max((a, b) -> Integer.compare(a.length(), b.length()))
+                .orElse(null);
+    }
+
+    private String escapeSqlLiteral(String val) {
+        return val.replace("'", "''");
+    }
+
     private String inferChartType(String question, List<String> columns, List<Map<String, Object>> rows) {
         if (rows.isEmpty() || columns.size() < 2) {
             return "table";
@@ -510,7 +775,7 @@ public class AiAnalystService {
         if (question.contains("渠道") || question.contains("占比")) {
             return "pie";
         }
-        if (question.contains("时段") || question.contains("趋势") || question.contains("每天")) {
+        if (question.contains("时段") || question.contains("趋势") || question.contains("每天") || question.contains("按日")) {
             return "line";
         }
         return "bar";
@@ -538,16 +803,28 @@ public class AiAnalystService {
         sb.append("【AI 经营归因分析】共检索到 ").append(rows.size()).append(" 条核心指标记录。");
         sb.append("首条重点数据为：").append(first).append("。");
         if (question.contains("毛利") && (question.contains("低") || question.contains("差"))) {
-            sb.append("分析发现榜单前列单品原料成本占比偏高（毛利率低于 25%），建议避免单独做低价折扣，改为绑定高毛利主品形成组合套餐拉高综合毛利。");
+            sb.append("分析发现榜单前列单品原料成本占比偏高，建议在「AI 营销工坊」禁止单品直降，改为与高毛利明星主品组合搭售并核算综合毛利率。");
         } else if (question.contains("滞销")) {
-            sb.append("滞销单品近 7 日动销明显下滑，建议立即在“智能备货”中压减每日备货量防止报损，并在“AI 营销工坊”发起满减加价购快速去库存。");
+            sb.append("滞销单品近期动销偏弱，建议立即在「智能备货」中核对近 7 日营业日均值防报损，并在「AI 营销工坊」配置可核算毛利的去库存方案。");
         } else if (question.contains("周末") || question.contains("工作日")) {
-            sb.append("周末日均订单量与营收显著高于工作日（约 1.4~1.5 倍），建议提前按多因子备货单增加招牌主品备料，并增派高峰时段人手。");
+            sb.append("周末与工作日客流存在结构性差异，建议在「智能备货」中结合真实营业日周期系数动态调整备料并合理排班。");
         } else if (question.contains("雨") || question.contains("天气")) {
-            sb.append("雨天场景下堂食客流有所回落，但外卖订单占比明显攀升；建议雨天重点保障外卖包装耗材并开启外卖满减引流活动。");
+            sb.append("不同天气条件下各渠道订单结构存在差异，建议重点保障外卖履约耗材并针对低谷渠道定向发券引流。");
         } else {
-            sb.append("建议重点维护头部高毛利引流单品的稳定出品，同时针对榜单末尾单品结合“智能备货”和“AI 营销工坊”实施差异化运营。");
+            sb.append("建议重点维护头部高毛利引流单品的稳定出品，同时针对榜单末尾单品结合「智能备货」和「AI 营销工坊」实施差异化运营。");
         }
         return sb.toString();
+    }
+
+    /** 当前门店动态业务值域上下文。 */
+    record StoreSchemaContext(
+            String storeName,
+            String marginThreshold,
+            String minDate,
+            String maxDate,
+            List<String> channels,
+            List<String> categories,
+            List<String> weathers,
+            List<String> productNames) {
     }
 }

@@ -136,12 +136,13 @@ public class CacheSupportService {
      */
     public void clearDashboardCache(Long storeId) {
         Long sid = safeStoreId(storeId);
-        for (int d : new int[]{7, 14, 30}) {
+        int[] supportedDays = new int[]{0, 7, 14, 30, 90, 180};
+        for (int d : supportedDays) {
             localCache.remove(buildOverviewKey(sid, d));
         }
         if (isUsingRealRedis()) {
             try {
-                for (int d : new int[]{7, 14, 30}) {
+                for (int d : supportedDays) {
                     redisTemplate.delete(buildOverviewKey(sid, d));
                 }
                 redisTemplate.delete(HOT_SKU_ZSET_PREFIX + sid);

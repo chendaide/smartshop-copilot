@@ -53,7 +53,8 @@ public class DashboardService {
      */
     public Map<String, Object> getOverview(int days, boolean forceRefresh) {
         Long storeId = UserContext.getStoreId();
-        int safeDays = (days == 7 || days == 14 || days == 30) ? days : 30;
+        // 支持 7 / 14 / 30 / 90 / 180 天与 0（全部周期）
+        int safeDays = (days == 0 || days == 7 || days == 14 || days == 30 || days == 90 || days == 180) ? days : 30;
         long startNs = System.nanoTime();
 
         if (!forceRefresh) {
@@ -72,7 +73,13 @@ public class DashboardService {
         if (maxDate == null) {
             maxDate = LocalDate.now();
         }
-        LocalDate startDate = maxDate.minusDays(safeDays - 1L);
+        LocalDate startDate;
+        if (safeDays == 0) {
+            LocalDate minDate = salesOrderMapper.selectMinSaleDate(storeId);
+            startDate = minDate != null ? minDate : maxDate;
+        } else {
+            startDate = maxDate.minusDays(safeDays - 1L);
+        }
 
         Map<String, Object> kpiRaw = salesOrderMapper.selectKpiSummary(storeId, startDate, maxDate);
         long orderCount = toLong(kpiRaw.get("orderCount"));
@@ -93,6 +100,7 @@ public class DashboardService {
         List<Map<String, Object>> categoryStats = salesOrderMapper.selectCategoryStats(storeId, startDate, maxDate);
         List<Map<String, Object>> skuMatrix = salesOrderMapper.selectSkuMatrix(storeId, startDate, maxDate);
         List<Map<String, Object>> hourlyStats = salesOrderMapper.selectHourlyStats(storeId, startDate, maxDate);
+        List<Map<String, Object>> channelHourlyStats = salesOrderMapper.selectChannelHourlyStats(storeId, startDate, maxDate);
 
         // 同步热销榜至 Redis ZSet（按门店隔离）
         cacheSupportService.updateHotSkuRank(storeId, skuMatrix);
@@ -122,6 +130,7 @@ public class DashboardService {
         result.put("categoryStats", categoryStats);
         result.put("skuMatrix", skuMatrix);
         result.put("hourlyStats", hourlyStats);
+        result.put("channelHourlyStats", channelHourlyStats);
         result.put("topHot", topHot);
         result.put("topSlow", topSlow);
 
@@ -589,10 +598,15 @@ public class DashboardService {
      */
     public StoreProduct saveOrUpdateProduct(StoreProduct product) {
         Long storeId = UserContext.getStoreId();
+        BigDecimal maxAllowedUnit = new BigDecimal("99999.99");
         if (product.getUnitPrice() == null || product.getUnitCost() == null
                 || product.getUnitPrice().compareTo(BigDecimal.ZERO) <= 0
                 || product.getUnitCost().compareTo(BigDecimal.ZERO) < 0) {
             throw new IllegalArgumentException("商品售价必须大于 0 且成本不能为负数");
+        }
+        if (product.getUnitPrice().compareTo(maxAllowedUnit) > 0
+                || product.getUnitCost().compareTo(maxAllowedUnit) > 0) {
+            throw new IllegalArgumentException("单品售价或成本上限为 99,999.99 元");
         }
         product.setStoreId(storeId);
         if (product.getId() != null) {
@@ -606,6 +620,17 @@ public class DashboardService {
                 throw new IllegalArgumentException("无权修改非当前门店的商品");
             }
             storeProductMapper.updateById(product);
+            boolean priceChanged = existing.getUnitPrice() == null
+                    || existing.getUnitPrice().compareTo(product.getUnitPrice()) != 0;
+            boolean costChanged = existing.getUnitCost() == null
+                    || existing.getUnitCost().compareTo(product.getUnitCost()) != 0;
+            // 若用户执行调价测算（修改售价）或修正单位成本，同步重算当前门店该 SKU 订单营收/成本/毛利，使大屏与告警即时联动
+            if (priceChanged) {
+                salesOrderMapper.recalculateSkuOrderRevenueAndProfit(
+                        storeId, existing.getSkuCode(), product.getUnitPrice(), product.getUnitCost());
+            } else if (costChanged) {
+                salesOrderMapper.recalculateSkuOrderCosts(storeId, existing.getSkuCode(), product.getUnitCost());
+            }
         } else {
             if (product.getSkuCode() == null || product.getSkuCode().isBlank()) {
                 Long count = storeProductMapper.selectCount(
@@ -637,8 +662,9 @@ public class DashboardService {
 
         StringBuilder md = new StringBuilder();
         md.append("# 智店副驾 · 门店经营诊断报告\n\n");
+        String periodLabel = days == 0 ? "全部周期" : ("近 " + days + " 天");
         md.append("- **统计周期**：").append(kpi.get("startDate")).append(" 至 ").append(kpi.get("endDate"))
-                .append("（近 ").append(days).append(" 天）\n");
+                .append("（").append(periodLabel).append("）\n");
         md.append("- **低毛利警戒红线**：").append(String.format("%.0f%%", marginThreshold)).append("\n");
         md.append("- **生成时间**：").append(java.time.LocalDateTime.now().withNano(0)).append("\n\n");
 

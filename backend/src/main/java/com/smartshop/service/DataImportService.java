@@ -869,10 +869,25 @@ public class DataImportService {
         String weatherCol = mapping.getOrDefault("weather", "").trim();
 
         boolean alignDatesToRecent = parseBoolean(options.get("alignDatesToRecent"), true);
-        boolean clearExisting = parseBoolean(options.get("clearExisting"), false);
+        Long appendBatchId = parsePositiveLong(options.get("appendBatchId"));
+        boolean isFinalChunk = parseBoolean(options.get("isFinalChunk"), true);
+        LocalDate referenceMaxDate = parseFlexibleDate(
+                options.get("referenceMaxDate") == null ? null : String.valueOf(options.get("referenceMaxDate")));
+        // 分片追加模式（第 2..N 片）严禁再清空当前门店数据
+        boolean clearExisting = appendBatchId == null && parseBoolean(options.get("clearExisting"), false);
         double defaultCostRatePct = parseDouble(options.get("defaultCostRatePct"), 42.0);
         if (defaultCostRatePct < 5.0 || defaultCostRatePct > 90.0) {
             defaultCostRatePct = 42.0;
+        }
+
+        ImportBatch existingAppendBatch = null;
+        if (appendBatchId != null && importBatchMapper != null) {
+            existingAppendBatch = importBatchMapper.selectById(appendBatchId);
+            if (existingAppendBatch == null
+                    || !storeId.equals(existingAppendBatch.getStoreId())
+                    || !Integer.valueOf(1).equals(existingAppendBatch.getStatus())) {
+                throw new IllegalArgumentException("目标导入批次不存在或已失效，无法继续追加分片数据");
+            }
         }
 
         String costMode = String.valueOf(options.getOrDefault("costMode", "auto")).trim().toLowerCase(Locale.ROOT);
@@ -882,7 +897,7 @@ public class DataImportService {
             default -> isUnitCostColumn(costAmountCol);
         };
 
-        // 2. 加载当前门店已有商品主数据与已有订单稳定指纹（仅当前 storeId）
+        // 2. 加载当前门店已有商品主数据与已有订单稳定指纹（分片追加阶段直接依赖数据库唯一索引原子去重，避免 10 万行 O(N^2) 全表加载）
         Map<String, StoreProduct> existingProducts = new HashMap<>();
         Set<String> existingRowFingerprints = new HashSet<>();
         Map<String, Integer> existingLegacyFingerprintCounts = new HashMap<>();
@@ -891,7 +906,9 @@ public class DataImportService {
                     new LambdaQueryWrapper<StoreProduct>().eq(StoreProduct::getStoreId, storeId))) {
                 existingProducts.put(p.getSkuCode(), p);
             }
-            loadExistingOrderFingerprints(storeId, existingRowFingerprints, existingLegacyFingerprintCounts);
+            if (appendBatchId == null) {
+                loadExistingOrderFingerprints(storeId, existingRowFingerprints, existingLegacyFingerprintCounts);
+            }
         }
 
         // 3. 第一遍清洗转换：过滤脏数据、推导营收/成本、收集新 SKU 档案
@@ -1002,7 +1019,9 @@ public class DataImportService {
                     continue;
                 }
 
-                int saleHour = parseFlexibleHour(getCell(rawRow, saleHourCol));
+                int saleHour = StringUtils.hasText(saleHourCol)
+                        ? parseFlexibleHour(getCell(rawRow, saleHourCol))
+                        : parseHourFromDateTimeFallback(getCell(rawRow, saleDateCol));
                 String channel = truncate(getCell(rawRow, channelCol), 32);
                 if (!StringUtils.hasText(channel)) {
                     channel = "堂食";
@@ -1037,7 +1056,7 @@ public class DataImportService {
                     np.setCategory(category);
                     np.setUnitPrice(unitPrice);
                     np.setUnitCost(unitCost);
-                    np.setShelfLifeDays(resolveDefaultShelfLifeDays(category));
+                    np.setShelfLifeDays(resolveDefaultShelfLifeDays(category, productName));
                     np.setStatus(1);
                     pendingNewProducts.put(skuCode, np);
                 }
@@ -1047,7 +1066,7 @@ public class DataImportService {
             }
         }
 
-        if (cleanedRows.isEmpty()) {
+        if (cleanedRows.isEmpty() && appendBatchId == null) {
             throw new IllegalArgumentException("有效数据行数为 0，请检查日期、数量与金额列映射是否正确");
         }
 
@@ -1058,10 +1077,11 @@ public class DataImportService {
                             + "请先修正无效行或关闭「导入前清空当前门店旧数据」开关后再试。");
         }
 
-        // 4. 历史日期平滑对齐至近 30 天（保留原始客流周期曲线）并执行幂等防重过滤
+        // 4. 历史日期平滑对齐至近 30 天（多片上传统一使用全文件基准日期 referenceMaxDate 保证各片偏移一致）
         long offsetDays = 0L;
-        if (alignDatesToRecent && maxOrigDate != null) {
-            offsetDays = ChronoUnit.DAYS.between(maxOrigDate, LocalDate.now());
+        LocalDate anchorMaxDate = referenceMaxDate != null ? referenceMaxDate : maxOrigDate;
+        if (alignDatesToRecent && anchorMaxDate != null) {
+            offsetDays = ChronoUnit.DAYS.between(anchorMaxDate, LocalDate.now());
         }
 
         LocalDate minFinalDate = null;
@@ -1079,7 +1099,7 @@ public class DataImportService {
                     row.saleDate, row.orderNo, row.skuCode, row.saleHour, row.channel, row.quantity, row.revenue);
             int seqInBatch = batchBaseKeySeq.merge(baseKey, 1, Integer::sum);
             String rowFingerprint = buildStableRowFingerprint(baseKey, seqInBatch);
-            if (!clearExisting && (existingRowFingerprints.contains(rowFingerprint)
+            if (!clearExisting && appendBatchId == null && (existingRowFingerprints.contains(rowFingerprint)
                     || seqInBatch <= existingLegacyFingerprintCounts.getOrDefault(baseKey, 0))) {
                 duplicateSkippedRows++;
                 skippedRows++;
@@ -1114,11 +1134,48 @@ public class DataImportService {
                 ? (minFinalDate + " 至 " + maxFinalDate)
                 : "";
 
-        // 6. 先写批次记录并通过数据库层唯一键 uk_store_row_fp + INSERT IGNORE 原子去重写入订单
-        Long batchId = null;
+        // 6. 写入订单与批次审计（支持单次直传与 10 万+ 大账单同批次多片追加）
+        Long batchId = appendBatchId;
         int actualInsertedRows = 0;
         int newSkuCount = 0;
-        if (!orderBatchArgs.isEmpty()) {
+        if (appendBatchId != null) {
+            int beforeBatchOrders = queryBatchOrderCount(storeId, appendBatchId);
+            int afterBatchOrders = beforeBatchOrders;
+            if (!orderBatchArgs.isEmpty()) {
+                List<Object[]> orderArgsWithBatch = new ArrayList<>(orderBatchArgs.size());
+                for (Object[] row : orderBatchArgs) {
+                    orderArgsWithBatch.add(prependBatchIdAfterStoreId(row, appendBatchId));
+                }
+                afterBatchOrders = batchInsertOrdersAtomically(storeId, appendBatchId, orderArgsWithBatch);
+                actualInsertedRows = Math.max(0, afterBatchOrders - beforeBatchOrders);
+                int dbDuplicateSkipped = Math.max(0, orderBatchArgs.size() - actualInsertedRows);
+                if (dbDuplicateSkipped > 0) {
+                    duplicateSkippedRows += dbDuplicateSkipped;
+                    skippedRows += dbDuplicateSkipped;
+                    addErrorSample(errorSamples, "分片内重复提交的 " + dbDuplicateSkipped + " 条订单已由数据库唯一约束原子去重");
+                }
+                if (actualInsertedRows > 0) {
+                    newSkuCount = insertPendingNewProducts(pendingNewProducts, activeOrderSkus);
+                }
+            }
+            if (existingAppendBatch != null && importBatchMapper != null) {
+                int prevTotal = existingAppendBatch.getTotalRows() == null ? 0 : existingAppendBatch.getTotalRows();
+                int prevSkus = existingAppendBatch.getNewSkuCount() == null ? 0 : existingAppendBatch.getNewSkuCount();
+                existingAppendBatch.setTotalRows(prevTotal + totalRows);
+                existingAppendBatch.setImportedRows(afterBatchOrders);
+                existingAppendBatch.setNewSkuCount(prevSkus + newSkuCount);
+                String mergedRange = mergeDateRange(existingAppendBatch.getAlignedDateRange(), minFinalDate, maxFinalDate);
+                existingAppendBatch.setAlignedDateRange(mergedRange);
+                alignedDateRange = mergedRange;
+                importBatchMapper.updateById(existingAppendBatch);
+            }
+            if (isFinalChunk) {
+                cacheSupportService.clearDashboardCache(storeId);
+                anomalyAlertMapper.delete(new LambdaQueryWrapper<AnomalyAlert>()
+                        .eq(AnomalyAlert::getStoreId, storeId)
+                        .eq(AnomalyAlert::getStatus, 0));
+            }
+        } else if (!orderBatchArgs.isEmpty()) {
             ImportBatch batch = createImportBatchRecord(
                     storeId, fileName, "SMART_ETL", totalRows, orderBatchArgs.size(), 0, alignedDateRange);
             batchId = batch.getId();
@@ -1149,11 +1206,13 @@ public class DataImportService {
                     batch.setNewSkuCount(newSkuCount);
                     importBatchMapper.updateById(batch);
                 }
-                // 8. 刷新当前门店看板缓存并清理未处理旧告警以便大屏重新扫描
-                cacheSupportService.clearDashboardCache(storeId);
-                anomalyAlertMapper.delete(new LambdaQueryWrapper<AnomalyAlert>()
-                        .eq(AnomalyAlert::getStoreId, storeId)
-                        .eq(AnomalyAlert::getStatus, 0));
+                // 8. 仅在最后一片（或单次导入）刷新看板缓存与未处理旧告警，减少多片导入期间重复删表
+                if (isFinalChunk) {
+                    cacheSupportService.clearDashboardCache(storeId);
+                    anomalyAlertMapper.delete(new LambdaQueryWrapper<AnomalyAlert>()
+                            .eq(AnomalyAlert::getStoreId, storeId)
+                            .eq(AnomalyAlert::getStatus, 0));
+                }
             }
         }
 
@@ -1276,6 +1335,26 @@ public class DataImportService {
         }
         // 以数据库当前批次实际落库关联行数为唯一真相源（唯一键冲突的行保持原批次 batch_id，不会被计入本批次）
         if (batchId != null && salesOrderMapper != null) {
+            return queryBatchOrderCount(storeId, batchId);
+        }
+        return totalAffected;
+    }
+
+    private int queryBatchOrderCount(Long storeId, Long batchId) {
+        if (batchId == null) {
+            return 0;
+        }
+        // 批量写库走 jdbcTemplate.batchUpdate（不触发 MyBatis 一级缓存失效），
+        // 因此优先使用同一事务内的 jdbcTemplate 直查实时行数，避免同事务 MyBatis SqlSession 缓存返回写前旧值
+        if (jdbcTemplate != null) {
+            Integer directCount = jdbcTemplate.queryForObject(
+                    "SELECT COUNT(*) FROM sales_order WHERE store_id = ? AND batch_id = ?",
+                    Integer.class, storeId, batchId);
+            if (directCount != null) {
+                return directCount;
+            }
+        }
+        if (salesOrderMapper != null) {
             Long dbCount = salesOrderMapper.selectCount(
                     new LambdaQueryWrapper<SalesOrder>()
                             .eq(SalesOrder::getStoreId, storeId)
@@ -1283,7 +1362,39 @@ public class DataImportService {
             );
             return dbCount == null ? 0 : dbCount.intValue();
         }
-        return totalAffected;
+        return 0;
+    }
+
+    private String mergeDateRange(String existingRange, LocalDate chunkMin, LocalDate chunkMax) {
+        LocalDate minDate = chunkMin;
+        LocalDate maxDate = chunkMax;
+        if (StringUtils.hasText(existingRange) && existingRange.contains("至")) {
+            String[] parts = existingRange.split("至", 2);
+            LocalDate oldMin = parseFlexibleDate(parts[0].trim());
+            LocalDate oldMax = parseFlexibleDate(parts[1].trim());
+            if (oldMin != null && (minDate == null || oldMin.isBefore(minDate))) {
+                minDate = oldMin;
+            }
+            if (oldMax != null && (maxDate == null || oldMax.isAfter(maxDate))) {
+                maxDate = oldMax;
+            }
+        }
+        if (minDate != null && maxDate != null) {
+            return minDate + " 至 " + maxDate;
+        }
+        return existingRange == null ? "" : existingRange;
+    }
+
+    private Long parsePositiveLong(Object val) {
+        if (val == null) {
+            return null;
+        }
+        try {
+            long parsed = Long.parseLong(String.valueOf(val).trim());
+            return parsed > 0 ? parsed : null;
+        } catch (Exception ex) {
+            return null;
+        }
     }
 
     /**
@@ -1328,7 +1439,9 @@ public class DataImportService {
                 + "orderNo, saleDate, saleHour, channel, skuCode, productName, category, quantity, revenue, unitPrice, costAmount, weather。\n"
                 + "JSON 的 value 必须是输入 headers 中完全一致的原始列名；若某字段无对应列，请设为空字符串 \"\"。\n"
                 + "注意：若同时存在 product_detail 与 product_type，优先将更具体的 product_detail 映射为 productName，将 product_category 映射为 category；"
-                + "若仅有单价 unit_price 而无总金额列，请将 unit_price 映射到 unitPrice 而不要误映射到 revenue。";
+                + "若仅有单价 unit_price 而无总金额列，请将 unit_price 映射到 unitPrice 而不要误映射到 revenue；"
+                + "若存在 cogs / cost / 成本列请映射到 costAmount；存在 total / total_price / amounts / 订单金额列请映射到 revenue；"
+                + "存在 pizza_name / dishes_name / product_line 列请映射到 productName；存在 pizza_name_id / dishes_id 请映射到 skuCode（勿把行号 pizza_id/detail_id 映射为 skuCode）。";
 
         StringBuilder userPrompt = new StringBuilder();
         userPrompt.append("文件名：").append(fileName).append("\n");
@@ -1398,17 +1511,23 @@ public class DataImportService {
 
         switch (fieldKey) {
             case "orderNo" -> {
-                if (matchesAny(norm, "order_no", "order_id", "transaction_id", "bill_no", "receipt_no", "订单号", "订单编号", "流水号", "交易单号", "单号")) {
+                if (matchesAny(norm, "order_no", "order_id", "transaction_id", "invoice_id", "invoice_no",
+                        "bill_no", "receipt_no", "ticket_number", "ticket_id",
+                        "订单号", "订单编号", "订单id", "流水号", "交易单号", "单号", "小票号")) {
                     score = 96;
-                } else if (containsAny(norm, "order", "transaction_id", "bill", "receipt", "订单", "流水", "单号")
-                        && !containsAny(norm, "date", "time", "qty", "amount", "日期", "时间", "数量", "金额")) {
+                } else if (containsAny(norm, "order", "transaction_id", "invoice", "bill", "receipt", "ticket", "订单", "流水", "单号")
+                        && !containsAny(norm, "date", "time", "qty", "amount", "status", "count", "num",
+                        "日期", "时间", "数量", "金额", "状态", "数")) {
                     score = 78;
                 }
             }
             case "saleDate" -> {
-                if (matchesAny(norm, "sale_date", "transaction_date", "order_date", "biz_date", "date", "销售日期", "交易日期", "下单日期", "营业日期", "日期")) {
+                if (matchesAny(norm, "sale_date", "transaction_date", "order_date", "biz_date", "date",
+                        "place_order_time", "order_datetime",
+                        "销售日期", "交易日期", "下单日期", "营业日期", "日期")) {
                     score = 98;
-                } else if (containsAny(norm, "date", "日期", "下单时间", "交易时间") && !containsAny(norm, "update", "create")) {
+                } else if (containsAny(norm, "date", "日期", "下单日期时间", "下单时间", "交易时间")
+                        && !containsAny(norm, "update", "create", "addtime")) {
                     score = 80;
                 }
                 if (isMostlyMatching(samples, DATE_SAMPLE_PATTERN)) {
@@ -1416,9 +1535,11 @@ public class DataImportService {
                 }
             }
             case "saleHour" -> {
-                if (matchesAny(norm, "sale_hour", "transaction_time", "order_time", "sale_time", "hour", "time", "销售小时", "销售时段", "交易时间", "下单时间", "时段")) {
+                if (matchesAny(norm, "sale_hour", "transaction_time", "order_time", "sale_time", "hour", "time",
+                        "销售小时", "销售时段", "交易时间", "下单时间", "时段")) {
                     score = 96;
-                } else if (containsAny(norm, "time", "hour", "时间", "时段", "小时") && !containsAny(norm, "date", "日期")) {
+                } else if (containsAny(norm, "time", "hour", "时间", "时段", "小时")
+                        && !containsAny(norm, "date", "日期", "place_order_time", "addtime", "create", "update")) {
                     score = 80;
                 }
                 if (isMostlyMatching(samples, TIME_SAMPLE_PATTERN)) {
@@ -1426,43 +1547,61 @@ public class DataImportService {
                 }
             }
             case "channel" -> {
-                if (matchesAny(norm, "channel", "store_location", "sales_channel", "platform", "source", "渠道", "销售渠道", "平台", "来源", "门店位置", "门店名称", "就餐方式")) {
-                    score = 94;
-                } else if (containsAny(norm, "channel", "location", "platform", "渠道", "平台", "门店", "外卖")) {
+                if (matchesAny(norm, "channel", "store_location", "sales_channel", "platform", "source",
+                        "branch", "store_branch",
+                        "渠道", "销售渠道", "平台", "来源", "门店位置", "分店", "就餐方式")) {
+                    score = 95;
+                } else if (matchesAny(norm, "payment", "pay_type", "city", "支付方式", "城市")) {
+                    score = 84;
+                } else if (containsAny(norm, "channel", "location", "platform", "branch", "渠道", "平台", "分店", "外卖")) {
                     score = 76;
                 }
             }
             case "skuCode" -> {
-                if (matchesAny(norm, "sku_code", "sku", "product_id", "item_id", "item_code", "goods_id", "商品编码", "商品id", "菜品编码", "sku编码", "货号")) {
+                if (matchesAny(norm, "sku_code", "sku", "product_id", "item_id", "item_code", "goods_id",
+                        "dishes_id", "dish_id", "pizza_name_id", "food_id",
+                        "商品编码", "商品id", "菜品编码", "菜品id", "sku编码", "货号")) {
                     score = 96;
-                } else if (containsAny(norm, "sku", "product_id", "item_code", "编码", "货号")) {
+                } else if (containsAny(norm, "sku", "product_id", "item_code", "dish_id", "dishes_id", "编码", "货号")
+                        && !matchesAny(norm, "pizza_id", "detail_id", "user_id", "emp_id")) {
                     score = 78;
                 }
             }
             case "productName" -> {
-                if (matchesAny(norm, "product_name", "product_detail", "item_name", "dish_name", "goods_name", "商品名称", "菜品名称", "品名", "菜名", "商品明细")) {
+                if (matchesAny(norm, "product_name", "product_detail", "item_name", "dish_name", "dishes_name",
+                        "pizza_name", "goods_name", "menu_item", "article",
+                        "商品名称", "菜品名称", "菜品名", "品名", "菜名", "商品明细")) {
                     score = 97;
-                } else if (containsAny(norm, "product_detail", "product_name", "dish", "item_name", "商品", "菜品", "品名")
-                        && !containsAny(norm, "id", "code", "category", "type", "price", "cost", "编码", "品类", "分类", "价", "成本")) {
+                } else if (matchesAny(norm, "product_line", "商品线", "产品线")) {
+                    // 超市零售类账单通常以 Product line 作为核心商品维度
+                    score = 88;
+                } else if (containsAny(norm, "product_detail", "product_name", "dishes_name", "dish_name",
+                        "pizza_name", "item_name", "商品", "菜品", "品名")
+                        && !containsAny(norm, "id", "code", "category", "type", "price", "cost", "count",
+                        "编码", "品类", "分类", "价", "成本", "个数", "总数", "数")) {
                     score = 82;
-                } else if ("product_type".equals(norm)) {
-                    // 仅当不存在更具体的 product_detail / product_name 时兜底使用 product_type
+                } else if (matchesAny(norm, "product_type", "门店名称", "品牌名称", "店铺名称")) {
+                    // 仅当账单缺少精细菜品列时兜底使用品类/门店维度
                     score = 68;
                 }
             }
             case "category" -> {
-                if (matchesAny(norm, "category", "product_category", "item_category", "dish_category", "品类", "商品品类", "菜品分类", "分类", "大类")) {
+                if (matchesAny(norm, "category", "product_category", "item_category", "dish_category",
+                        "pizza_category", "parent_class_name",
+                        "品类", "商品品类", "菜品分类", "分类", "大类")) {
                     score = 96;
                 } else if (containsAny(norm, "category", "品类", "分类", "大类")) {
                     score = 80;
-                } else if ("product_type".equals(norm)) {
+                } else if (matchesAny(norm, "product_type", "item_type", "pizza_size")) {
                     score = 66;
                 }
             }
             case "quantity" -> {
-                if (matchesAny(norm, "quantity", "transaction_qty", "qty", "sale_qty", "count", "num", "销售数量", "数量", "销量", "份数", "件数")) {
+                if (matchesAny(norm, "quantity", "transaction_qty", "qty", "sale_qty", "count", "counts", "num",
+                        "销售数量", "数量", "销量", "份数", "件数", "菜品个数", "菜品总数", "点菜数量", "订单数")) {
                     score = 97;
-                } else if (containsAny(norm, "qty", "quantity", "数量", "销量", "份数") && !containsAny(norm, "amount", "price", "金额")) {
+                } else if (containsAny(norm, "qty", "quantity", "counts", "数量", "销量", "份数", "个数")
+                        && !containsAny(norm, "amount", "price", "金额", "去重")) {
                     score = 82;
                 }
                 if (score > 0 && isMostlyMatching(samples, INTEGER_PATTERN)) {
@@ -1470,10 +1609,15 @@ public class DataImportService {
                 }
             }
             case "revenue" -> {
-                if (matchesAny(norm, "revenue", "total_amount", "pay_amount", "net_sales", "sales_amount", "amount", "subtotal", "实收金额", "营业额", "实付金额", "销售金额", "营收", "小计")) {
+                if (matchesAny(norm, "revenue", "total_amount", "total_price", "total", "pay_amount",
+                        "transaction_amount", "order_amount", "net_sales", "sales_amount", "amount", "amounts", "subtotal",
+                        "实收金额", "营业额", "实付金额", "销售金额", "订单金额", "用户实付", "成交金额", "总金额", "营收", "小计")) {
                     score = 96;
-                } else if (containsAny(norm, "revenue", "amount", "sales", "实收", "实付", "营业额", "营收", "总价", "金额")
-                        && !containsAny(norm, "cost", "unit", "成本", "单价")) {
+                } else if (matchesAny(norm, "商家实收")) {
+                    score = 90;
+                } else if (containsAny(norm, "revenue", "total_price", "total_amount", "amount", "sales",
+                        "实收", "实付", "营业额", "营收", "总价", "金额")
+                        && !containsAny(norm, "cost", "unit", "tax", "成本", "单价", "补贴", "优惠", "配送", "服务费", "餐盒")) {
                     score = 80;
                 }
                 if (score > 0 && isMostlyMatching(samples, DECIMAL_PATTERN)) {
@@ -1481,9 +1625,11 @@ public class DataImportService {
                 }
             }
             case "unitPrice" -> {
-                if (matchesAny(norm, "unit_price", "price", "retail_price", "sell_price", "商品单价", "单价", "零售价", "售价")) {
+                if (matchesAny(norm, "unit_price", "price", "item_price", "retail_price", "sell_price",
+                        "商品单价", "单价", "零售价", "售价")) {
                     score = 97;
-                } else if (containsAny(norm, "price", "单价", "售价") && !containsAny(norm, "cost", "total", "成本", "总")) {
+                } else if (containsAny(norm, "price", "单价", "售价")
+                        && !containsAny(norm, "cost", "total", "成本", "总", "add_inprice")) {
                     score = 82;
                 }
                 if (score > 0 && isMostlyMatching(samples, DECIMAL_PATTERN)) {
@@ -1491,9 +1637,10 @@ public class DataImportService {
                 }
             }
             case "costAmount" -> {
-                if (matchesAny(norm, "cost_amount", "cost", "unit_cost", "total_cost", "成本金额", "成本", "原料成本", "进货价")) {
+                if (matchesAny(norm, "cost_amount", "cost", "cogs", "cost_of_goods_sold", "gross_cost",
+                        "unit_cost", "total_cost", "成本金额", "商品成本", "采购成本", "成本", "原料成本", "进货价")) {
                     score = 96;
-                } else if (containsAny(norm, "cost", "成本", "进价")) {
+                } else if (containsAny(norm, "cost", "cogs", "成本", "进价")) {
                     score = 80;
                 }
             }
@@ -1514,9 +1661,14 @@ public class DataImportService {
             notes.add("未检测到总营收列，入库时将自动按「单价 × 数量」推导实收金额。");
         }
         if (!StringUtils.hasText(mapping.get("costAmount"))) {
-            notes.add("未检测到成本列，入库时将按品类行业参考成本率（咖啡/茶饮 32%、烘焙甜品 42% 等）智能估算成本与毛利。");
+            notes.add("未检测到成本列，将按餐饮/零售分品类行业基准成本率（如海鲜牛羊 56~78%、酒水标品 48~66%、热菜烤串 44~60%、披萨西餐 30~58%、茶咖素菜主食 20~36%）智能估算，入库后可在「经营诊断 → 商品成本」随时调整精准进价。");
         } else if (isUnitCostColumn(mapping.get("costAmount"))) {
             notes.add("检测到单位成本列（" + mapping.get("costAmount") + "），入库时将自动按「单位成本 × 数量」换算订单行总成本。");
+        } else {
+            notes.add("已识别订单行真实成本列（" + mapping.get("costAmount") + "），将直接按真实成本核算毛利与毛利率。");
+        }
+        if (!StringUtils.hasText(mapping.get("saleHour")) && StringUtils.hasText(mapping.get("saleDate"))) {
+            notes.add("未单独映射时间列，若日期列包含时分信息（如 2025-08-01 11:05），系统将自动提取真实下单小时。");
         }
         if (!StringUtils.hasText(mapping.get("skuCode"))) {
             notes.add("未检测到 SKU 编码列，系统将按商品名称自动生成稳定编码并完成新 SKU 建档。");
@@ -1530,26 +1682,113 @@ public class DataImportService {
         return notes;
     }
 
+    /**
+     * 按餐饮/零售真实分品类行业成本基准 + 稳定 SKU 配方差异估算成本率（%）。
+     * 同一菜品多次导入始终得到一致结果，同时避免全店 SKU 挤在单一毛利率水平线上。
+     */
     private double resolveIndustryCostRate(String category, String productName, double fallbackPct) {
-        String text = ((category == null ? "" : category) + " " + (productName == null ? "" : productName))
-                .toLowerCase(Locale.ROOT);
-        if (containsAny(text, "coffee", "tea", "espresso", "latte", "americano", "咖啡", "茶", "饮品", "拿铁", "美式", "柠檬")) {
-            return 32.0;
+        String name = productName == null ? "" : productName.trim();
+        String text = ((category == null ? "" : category) + " " + name).toLowerCase(Locale.ROOT);
+        int h = stableSkuHash(name.isEmpty() ? text : name);
+
+        // 1. 瓶装/罐装标品酒水与软饮（渠道进价透明，成本率约 48%~66%，优先于通用“茶/饮品”判定）
+        if (containsAny(text, "啤酒", "红酒", "干红", "白酒", "洋酒", "精酿", "果啤", "百威", "嘉士伯", "青岛",
+                "雪花", "燕京", "乌苏", "哈尔滨", "喜力", "科罗娜", "露露", "杏仁露", "核桃露", "椰汁", "王老吉",
+                "加多宝", "凉茶", "可乐", "雪碧", "芬达", "汽水", "苏打水", "矿泉水", "北冰洋", "大窑", "豆奶",
+                "红牛", "罐装", "瓶装", "酒水", "beer", "wine", "soda", "bottle")) {
+            return 48.0 + (h % 19);
         }
-        if (containsAny(text, "drinking chocolate", "chocolate", "特调", "可可", "奶昔", "果昔")) {
-            return 38.0;
+
+        // 2. 高原料成本生鲜海鲜 / 牛羊肉硬菜（成本率约 56%~78%，部分高价原料硬菜会触发真实低毛利关注）
+        boolean isStapleDish = containsAny(text, "面", "粉", "饭", "粥", "饼", "包", "饺", "馄饨", "主食", "noodle", "rice");
+        if (!isStapleDish && containsAny(text, "生蚝", "龙虾", "大虾", "明虾", "基围虾", "虾", "蟹", "螃蟹",
+                "鲍鱼", "扇贝", "花甲", "海鲜", "三文鱼", "刺身", "鳗鱼", "牛排", "肥牛", "牛腩", "牛肉", "羊腿",
+                "羊排", "羊肉", "鹅肝", "海鱼", "鲈鱼", "石斑", "鳜鱼", "酸菜鱼", "烤鱼", "鱼",
+                "seafood", "shrimp", "prawn", "lobster", "crab", "salmon", "steak", "beef", "lamb", "ribeye")) {
+            return 56.0 + (h % 23);
         }
-        if (containsAny(text, "bakery", "pastry", "cake", "scone", "muffin", "croissant", "烘焙", "甜品", "甜点", "小吃", "面包", "蛋糕")) {
-            return 42.0;
+
+        // 3. 进口奶酪/意式腌肉/重料特色披萨（高奶酪/肉料成本，成本率约 56%~78%）
+        if (containsAny(text, "pizza", "披萨")
+                && containsAny(text, "brie", "prosciutto", "soppressata", "calabrese", "greek", "five cheese", "four cheese", "mediterranean")) {
+            return 56.0 + (h % 23);
         }
-        if (containsAny(text, "packaged", "branded", "merch", "beans", "loose tea", "flavour", "syrup", "礼盒", "周边", "包装", "咖啡豆", "茶叶")) {
-            return 58.0;
+
+        // 4. 至尊/鸡肉/培根/烤肉类披萨与西式汉堡意面（成本率约 42%~58%）
+        if (containsAny(text, "pizza", "披萨", "burger", "cheeseburger", "汉堡", "意面", "pasta")) {
+            if (containsAny(text, "veggie", "classic", "margherita", "spinach", "mushroom", "素", "经典", "玛格丽特")) {
+                return 28.0 + (h % 15);
+            }
+            return 42.0 + (h % 17);
         }
-        return fallbackPct;
+
+        // 5. 现制咖啡 / 茶饮 / 柠檬茶 / 特调饮品（现制饮品毛利高，基础茶咖 24%~36%，鲜果/可可特调 36%~48%）
+        if (containsAny(text, "drinking chocolate", "chocolate", "cocoa", "smoothie", "特调", "可可", "奶昔", "果昔", "杨枝甘露", "鲜榨")) {
+            return 36.0 + (h % 13);
+        }
+        if (containsAny(text, "coffee", "tea", "espresso", "latte", "americano", "cappuccino", "mocha", "chai", "matcha",
+                "boba", "咖啡", "拿铁", "美式", "奶茶", "轻乳茶", "柠檬茶", "果茶", "茶饮", "饮品")) {
+            return 24.0 + (h % 13);
+        }
+
+        // 6. 烘焙 / 甜品 / 蛋糕 / 西点 / 点心小吃（成本率约 34%~48%）
+        if (containsAny(text, "bakery", "pastry", "cake", "scone", "muffin", "croissant", "biscotti", "cookie", "tart",
+                "烘焙", "甜品", "甜点", "面包", "蛋糕", "蛋挞", "提拉米苏", "可颂", "薯条", "鸡米花", "小吃", "点心", "小笼包")) {
+            return 34.0 + (h % 15);
+        }
+
+        // 7. 中式荤菜热菜 / 烧烤 / 火锅 / 麻辣烫 / 卤味（成本率约 44%~60%）
+        if (containsAny(text, "鸡", "鸭", "鹅", "猪", "排骨", "五花", "肉", "肠", "蹄", "翅", "丸", "肚", "鸭血",
+                "烤串", "烧烤", "干锅", "水煮", "回锅", "宫保", "麻婆", "酸辣", "糖醋", "红烧", "小炒",
+                "麻辣烫", "干拌", "拌客", "火锅", "锅底", "冒菜", "串串", "卤", "chicken", "pork", "bbq")) {
+            return 44.0 + (h % 17);
+        }
+
+        // 8. 素菜 / 凉菜 / 沙拉 / 汤品（成本率约 22%~35%）
+        if (containsAny(text, "苋菜", "菠菜", "西兰花", "生菜", "油麦菜", "空心菜", "白菜", "青菜", "时蔬", "蔬菜",
+                "土豆", "黄瓜", "木耳", "海带", "紫菜", "豆腐", "豆干", "花生", "毛豆", "笋", "茄子", "冬瓜", "南瓜",
+                "凉拌", "拍黄瓜", "沙拉", "轻食", "汤", "羹", "salad", "soup", "veg")) {
+            return 22.0 + (h % 14);
+        }
+
+        // 9. 主食米面粉粥（纯主食成本率约 20%~33%，肉类主食约 38%~50%）
+        if (isStapleDish) {
+            if (containsAny(text, "牛", "羊", "虾", "海鲜", "肉", "鸡", "排骨", "肥肠")) {
+                return 38.0 + (h % 13);
+            }
+            return 20.0 + (h % 14);
+        }
+
+        // 10. 零售标品 / 包装周边 / 咖啡豆 / 超市百货（成本率约 58%~78%）
+        if (containsAny(text, "packaged", "branded", "merch", "beans", "loose tea", "flavour", "syrup",
+                "礼盒", "周边", "包装", "咖啡豆", "茶叶",
+                "electronic", "fashion", "health", "home", "sports", "food and beverages")) {
+            return 58.0 + (h % 21);
+        }
+
+        // 11. 未知品类兜底：以默认基准成本率为中心做确定性 [-8%, +12%] 行业波动，避免全店毛利完全重合
+        double base = Math.max(20.0, Math.min(78.0, fallbackPct));
+        double varied = base - 8.0 + (h % 21);
+        return Math.max(20.0, Math.min(78.0, varied));
     }
 
-    private int resolveDefaultShelfLifeDays(String category) {
-        String lower = category == null ? "" : category.toLowerCase(Locale.ROOT);
+    private int stableSkuHash(String key) {
+        int hash = 0x811c9dc5;
+        if (key != null) {
+            for (int i = 0; i < key.length(); i++) {
+                hash ^= key.charAt(i);
+                hash *= 0x01000193;
+            }
+        }
+        return hash & 0x7fffffff;
+    }
+
+    private int resolveDefaultShelfLifeDays(String category, String productName) {
+        String lower = ((category == null ? "" : category) + " " + (productName == null ? "" : productName))
+                .toLowerCase(Locale.ROOT);
+        if (containsAny(lower, "啤酒", "红酒", "白酒", "罐装", "瓶装", "汽水", "可乐", "雪碧", "露露", "王老吉", "加多宝", "矿泉水", "酒水")) {
+            return 180;
+        }
         if (containsAny(lower, "packaged", "beans", "branded", "flavour", "包装", "礼盒", "咖啡豆")) {
             return 30;
         }
@@ -1557,6 +1796,39 @@ public class DataImportService {
             return 2;
         }
         return 1;
+    }
+
+    /**
+     * 当账单未单独映射时间列时，尝试从「日期+时间」合并列（如 2025-08-01 11:05 或 Excel 带小数序列号）提取真实小时。
+     */
+    private int parseHourFromDateTimeFallback(String rawDateTime) {
+        if (!StringUtils.hasText(rawDateTime)) {
+            return 12;
+        }
+        String text = rawDateTime.trim();
+        Matcher m = HOUR_EXTRACT_PATTERN.matcher(text);
+        if (m.find()) {
+            int h = Integer.parseInt(m.group(1));
+            String upper = text.toUpperCase(Locale.ROOT);
+            if (upper.contains("PM") && h < 12) {
+                h += 12;
+            } else if (upper.contains("AM") && h == 12) {
+                h = 0;
+            }
+            return Math.max(0, Math.min(23, h));
+        }
+        try {
+            double val = Double.parseDouble(text);
+            if (val > 25000) {
+                double frac = val - Math.floor(val);
+                if (frac > 1e-4) {
+                    return Math.max(0, Math.min(23, (int) Math.floor(frac * 24.0)));
+                }
+            }
+        } catch (Exception ignored) {
+            // 纯日期字符串无法解析为小数，回退默认 12 点
+        }
+        return 12;
     }
 
     private LocalDate parseFlexibleDate(String raw) {

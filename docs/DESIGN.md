@@ -1,162 +1,96 @@
 # 《智店副驾》需求规格与系统架构设计文档
 
 ## 1. 项目概述
-- **作品名称**：智店副驾——面向中小餐饮/零售门店的 AI 经营诊断与智能决策平台
+- **作品名称**：智店副驾（SmartShop Copilot）——面向中小餐饮与零售门店的 AI 经营诊断与智能决策 SaaS 平台
 - **参赛赛道**：第十一届华为 ICT 大赛中国创新赛 · 赛题 1（基于华为云产品打造 AI 创新应用）
-- **解决痛点**：中小餐饮/零售门店普遍缺乏专业数据分析师，面对 POS/外卖流水数据“看不懂经营异常、凭经验备货损耗高、滞销品不会做精准营销”。
-- **技术栈**：
-  - **前端**：Vue 3 + Vite + TypeScript + Element Plus + ECharts + Axios
-  - **后端**：Spring Boot 3 + MyBatis-Plus + Spring Data Redis + Lombok + Hutool
-  - **数据库与缓存**：MySQL 8.0（本地开发 / 华为云 RDS 一键切换）、Redis（本地或降级开关 / 华为云 Redis 一键切换）
-  - **AI 能力**：华为云 ModelArts Studio（MaaS）大模型 API（OpenAI 兼容接口 `/v1/chat/completions`），支持在未配置 API Key 时启用本地演示 Mock 兜底以便快速联调，接入真实 Key 后全链路走 MaaS 推理。
+- **解决痛点**：中小餐饮与零售门店面对来自 POS、美团、饿了么、小程序及异构 Excel/CSV 账单的交易流水，普遍存在“**异构账单难清洗、看不清隐性低毛利与渠道时段结构、拍脑袋备货缺乏回测依据、盲目打折侵蚀毛利**”四大痛点。
+- **核心架构与技术栈**：
+  - **前端**：Vue 3.5 + Vite 6 + TypeScript + Element Plus + ECharts + SheetJS（`xlsx`）+ Axios（浅色毛玻璃 Glassmorphism 设计系统）
+  - **后端**：Spring Boot 3.5 + MyBatis-Plus 3.5 + Spring Data Redis + Hutool 5.8 + HikariCP
+  - **数据库与缓存**：MySQL 8.0（本地开发 / 华为云 RDS 环境变量一键切换）、Redis（降级关闭 / 华为云 Redis 一键切换，带 30s 定时半开自愈复检）
+  - **AI 能力**：华为云 ModelArts Studio（MaaS）大模型 API（OpenAI 兼容接口 `/openai/v1/chat/completions`，可按区域/模型自定义 `MAAS_ENDPOINT`），内置运行态真实调用观测（`MOCK / READY / HEALTHY / DEGRADED`），未配置 Key 或外部异常时优雅降级并向前端透明提示。
+  - **工程与部署**：华为云码道（CodeArts）Spec 驱动开发与 `auto-deploy` 一键上云，前后端通过 `build-for-cloud.ps1` 融合为单 Jar 产物。
 
 ---
 
-## 2. 核心功能模块（对应初赛【模板1】三大技术模块）
+## 2. 多租户 SaaS、安全治理与可观测性底座
 
-### 模块 1：智能数据接入与经营异常感知引擎
-1. **流水导入与清洗**：支持上传门店订单流水 CSV 文件（或一键加载系统内置的脱敏餐饮/零售示例数据集），后端完成字段校验、空值/异常值清洗后批量写入 MySQL（RDS）。
-2. **经营诊断看板**：使用 ECharts 展示近 30 天营收与毛利趋势、客单价变化、菜品/SKU 销量与毛利四象限矩阵、时段客流热力分布。
-3. **自动异常感知**：后端基于统计规则（如连续 3 日营收环比下降超 15%、单品毛利率低于 25%、近 7 日滞销预警）自动扫描并生成“今日经营风险告警列表”，聚合看板指标通过 **Redis 缓存**（带缓存失效与刷新机制），显著提升查询响应速度并支持展示“缓存命中耗时 vs 查库耗时”对比指标。
+1. **认证与会话安全**：
+   - 密码采用 BCrypt 强哈希；JWT 固定校验 `alg=HS256`，生产/云端环境强制要求独立 `JWT_SECRET`（≥32 字节），拒绝占位符与默认开发密钥。
+   - 用户表内置 `token_version`，修改密码、管理员重置密码或禁用账号后历史 JWT 立即失效。
+2. **多租户与 RBAC 隔离**：
+   - 支持 `OWNER`（门店主理人）与 `ADMIN`（平台超级管理员，必须通过环境变量显式强口令引导初始化，严禁同名普通用户自动提权）。
+   - 全局 `AuthInterceptor` 实时校验用户状态、`token_version` 与请求头 `X-Store-Id` 的门店归属权；全部业务表、Redis Key、Smart ETL 导入、批次撤销与 Text-to-SQL 查询均严格按 `store_id` 隔离。
+3. **云底座真实运行态观测与自愈**：
+   - `/api/system/status` 聚合数据源模式（本地 MySQL / 华为云 RDS）、Redis 三态（`DISABLED / AVAILABLE / DEGRADED`，支持 `?reprobe=true` 主动复检及运行期每 30 秒降级自愈）、MaaS 配置态与最近一次真实推理调用观测态（成功/降级次数、最近耗时、脱敏异常原因与接入点）、以及 Text-to-SQL 只读数据库账号隔离状态。
+
+---
+
+## 3. 核心业务闭环（对应赛题三大技术模块）
+
+### 模块 1：AI 异构账单智能清洗（Smart ETL）与经营异常感知引擎
+1. **零代码异构账单智能接入（Smart ETL）**：
+   - 浏览器侧解析任意中英文 `.xlsx/.xls/.csv` POS/外卖原始账单，调用华为云 MaaS（或本地多语言启发式语义引擎）自动推断 12 个标准字段映射与置信度；
+   - 自动推导缺失营收（`单价 × 数量`）、按行业细分品类估算缺失成本、可选将历史账单平滑对齐至近 30 天、自动建档新 SKU；
+   - 门店级互斥锁置于编程式事务外层，并在数据库层通过 `UNIQUE KEY uk_store_row_fp (store_id, row_fingerprint)`（64 位 SHA-256 稳定行指纹）原子幂等去重；全部导入记录写入 `import_batch`，支持单批次精准撤销回滚。
+2. **多维经营诊断大屏与真实二维热力图**：
+   - 展示近 7/14/30 天营收与毛利双折线趋势、近 6 日毛利与成本堆叠柱状图、**真实二维交叉聚合「渠道 × 时段」热力矩阵**（SQL 直接 `GROUP BY channel, sale_hour`，支持切换去重交易笔数 `COUNT(DISTINCT order_no)` 与销售份数 `SUM(quantity)`，空时段如实展示 0）、菜品「销量 × 毛利率」四象限诊断矩阵（支持动态调整门店毛利红线与在线修改商品售价/成本实时重算历史毛利）。
+   - 聚合指标接入 **华为云 Redis** 缓存（按 `store_id` 隔离），页面直观展示“缓存命中 vs 直查库”响应耗时。
+3. **自动异常感知与跨模块联动闭环**：
+   - 自动扫描低毛利预警、滞销预警、周环比营收下滑及基于真实渠道分布的渠道结构洞察，结合华为云 MaaS 批量生成贴合商品品类的差异化整改建议；
+   - 每条告警支持一键**「AI 归因」**（携带业务问题直达对话分析）与**「去促销」**（携带真实 SKU 与营销目标直达营销工坊），同时支持一键导出 Markdown 诊断周报。
 
 ### 模块 2：安全可控的 Text-to-SQL 对话式经营分析智能体
-1. **自然语言经营问答**：门店老板输入业务问题（例如：“上周毛利最低的 5 款商品是什么？”、“对比周末和工作日的客单价差异”）。
-2. **Schema 注入 + MaaS 生成 SQL**：Spring Boot 将核心业务表的精简 Schema 与业务口径注入系统提示词，调用华为云 MaaS 大模型生成标准 MySQL 查询语句。
-3. **只读 SQL 安全拦截沙箱**：执行前经过严格校验（仅允许 `SELECT` 语句，禁止 `DROP/DELETE/UPDATE/INSERT/ALTER/TRUNCATE` 及多语句分号注入，强制限制最大返回行数 `LIMIT 100`）。
-4. **结构化结果 + 图表自动推荐 + 业务归因**：执行 SQL 获取真实结果后，前端自动以表格或 ECharts 图表渲染，并由 MaaS 给出通俗的业务归因与行动建议；多轮对话上下文存入 **Redis**。
+1. **门店动态值域注入（Dynamic Schema Linking）**：
+   - 每次提问前自动读取当前门店真实的渠道枚举、品类枚举、天气枚举、数据起止日期（`MIN/MAX(sale_date)`）与典型商品样例注入 Prompt，确保异构导入账单（含英文 POS/外卖数据集）也能精准生成可命中数据的 MySQL 8.0 查询；多轮上下文缓存在 **华为云 Redis**。
+2. **六层只读安全沙箱 + 数据库层执行边界**：
+   - `SqlSafetyValidator` 执行六层防护：去除 Markdown/注释、禁多语句分号注入、仅允许 `SELECT/WITH`、敏感关键词与系统/用户表黑名单、严格业务表白名单（禁止跨库、括号包裹表、隐式逗号连接、同名 CTE 遮蔽）、**执行层物理表隔离重写**（将全部业务表包裹为 `(SELECT * FROM table WHERE store_id = <currentStoreId>)` 并做 Fail-Closed 残余裸表断言）及自动补齐 `LIMIT 100`。
+   - 独立 `aiReadonlyJdbcTemplate` 强制施加单次查询超时（默认 5 秒）与最大返回行数上限（默认 100 行），并支持通过 `AI_READONLY_DB_USERNAME` 启用独立只读 MySQL 账号连接池。
+3. **受限单次语法自愈与可视化归因**：
+   - 安全沙箱拒绝直接拦截并记入审计日志，绝不重试；仅对通过安全沙箱后数据库抛出的可修复 SQL 语法/字段/`ONLY_FULL_GROUP_BY` 错误，在真实 MaaS 模式下执行最多 1 次安全自愈（修正结果必须再次通过完整六层沙箱与租户重写），成功后自动绘制柱状/折线/环形图并生成业务归因结论。
 
-### 模块 3：多因子智能备货与一键营销方案生成器
-1. **多因子智能备货建议**：结合近 14/30 天历史销量均值、星期周期系数（工作日 vs 周末）、用户选择的明日天气（晴/雨/降温等）及节假日因子，计算明日各 SKU 建议备货量，对比“传统固定经验备货”测算预期损耗率与缺货率优化空间，并生成可导出的采购清单。
-2. **滞销/临期商品一键营销**：一键选中异常或滞销 SKU，调用华为云 MaaS 结合门店成本与毛利底线，生成可直接发布的**美团/抖音团购方案、满减组合策略、朋友圈/社群推广文案**，并支持保存到营销方案记录表。
-
----
-
-## 3. 数据库表设计（MySQL 8.0 / 华为云 RDS）
-
-数据库名建议：`smart_shop_copilot`
-
-### 3.1 `store_product`（商品/菜品基础信息表）
-| 字段名 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `id` | BIGINT PK AUTO_INCREMENT | 主键 |
-| `sku_code` | VARCHAR(32) UNIQUE NOT NULL | 商品编码（如 `SKU001`） |
-| `product_name` | VARCHAR(100) NOT NULL | 商品名称 |
-| `category` | VARCHAR(50) NOT NULL | 品类（如招牌主食、现制饮品、小吃甜品、套餐） |
-| `unit_price` | DECIMAL(10,2) NOT NULL | 零售单价（元） |
-| `unit_cost` | DECIMAL(10,2) NOT NULL | 单位成本（元） |
-| `shelf_life_days` | INT DEFAULT 3 | 保质期（天，用于损耗评估） |
-| `status` | TINYINT DEFAULT 1 | 状态（1在售 0下架） |
-| `created_at` | DATETIME DEFAULT CURRENT_TIMESTAMP | 创建时间 |
-
-### 3.2 `sales_order`（门店销售订单流水表）
-| 字段名 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `id` | BIGINT PK AUTO_INCREMENT | 主键 |
-| `order_no` | VARCHAR(64) NOT NULL | 订单编号 |
-| `sale_date` | DATE NOT NULL | 销售日期 |
-| `sale_hour` | TINYINT NOT NULL | 销售小时（0-23） |
-| `channel` | VARCHAR(32) NOT NULL | 渠道（堂食、美团外卖、饿了么、小程序） |
-| `sku_code` | VARCHAR(32) NOT NULL | 商品编码 |
-| `product_name` | VARCHAR(100) NOT NULL | 商品名称 |
-| `quantity` | INT NOT NULL | 销售数量 |
-| `revenue` | DECIMAL(10,2) NOT NULL | 实收金额（元） |
-| `cost_amount` | DECIMAL(10,2) NOT NULL | 成本金额（元） |
-| `profit` | DECIMAL(10,2) NOT NULL | 毛利额（元） |
-| `weather` | VARCHAR(20) DEFAULT '晴' | 当日天气 |
-| `is_weekend` | TINYINT DEFAULT 0 | 是否周末/节假日（1是 0否） |
-| `created_at` | DATETIME DEFAULT CURRENT_TIMESTAMP | 入库时间 |
-
-> 索引建议：`idx_sale_date (sale_date)`、`idx_sku_date (sku_code, sale_date)`、`idx_channel (channel)`。
-
-### 3.3 `anomaly_alert`（经营异常告警记录表）
-| 字段名 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `id` | BIGINT PK AUTO_INCREMENT | 主键 |
-| `alert_date` | DATE NOT NULL | 告警日期 |
-| `alert_type` | VARCHAR(50) NOT NULL | 告警类型（营收下滑/低毛利/滞销预警/渠道异常） |
-| `severity` | VARCHAR(16) NOT NULL | 严重等级（HIGH/MEDIUM/LOW） |
-| `target_name` | VARCHAR(100) | 涉及商品或渠道 |
-| `description` | VARCHAR(500) NOT NULL | 异常描述 |
-| `ai_suggestion` | TEXT | AI 归因与整改建议 |
-| `status` | TINYINT DEFAULT 0 | 处理状态（0未处理 1已处理） |
-| `created_at` | DATETIME DEFAULT CURRENT_TIMESTAMP | 创建时间 |
-
-### 3.4 `restock_plan`（智能备货建议记录表）
-| 字段名 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `id` | BIGINT PK AUTO_INCREMENT | 主键 |
-| `plan_date` | DATE NOT NULL | 目标备货日期 |
-| `weather_factor` | VARCHAR(32) | 预期天气因子 |
-| `is_holiday` | TINYINT DEFAULT 0 | 是否周末/节假日 |
-| `sku_code` | VARCHAR(32) NOT NULL | 商品编码 |
-| `product_name` | VARCHAR(100) NOT NULL | 商品名称 |
-| `baseline_qty` | INT NOT NULL | 传统固定经验备货量 |
-| `recommended_qty` | INT NOT NULL | AI 多因子建议备货量 |
-| `reason` | VARCHAR(500) | 预测依据说明 |
-| `created_at` | DATETIME DEFAULT CURRENT_TIMESTAMP | 生成时间 |
-
-### 3.5 `marketing_campaign`（AI 营销方案记录表）
-| 字段名 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `id` | BIGINT PK AUTO_INCREMENT | 主键 |
-| `target_sku` | VARCHAR(100) NOT NULL | 目标推广商品 |
-| `campaign_goal` | VARCHAR(100) NOT NULL | 营销目标（清滞销/提复购/拉新客） |
-| `channel` | VARCHAR(50) NOT NULL | 投放渠道（美团团购/抖音短视频/微信社群） |
-| `discount_strategy` | VARCHAR(500) | 满减/组合定价策略 |
-| `copywriting` | TEXT NOT NULL | AI 生成的营销文案 |
-| `created_at` | DATETIME DEFAULT CURRENT_TIMESTAMP | 生成时间 |
-
-### 3.6 `ai_chat_log`（Text-to-SQL 对话审计日志表）
-| 字段名 | 类型 | 说明 |
-| :--- | :--- | :--- |
-| `id` | BIGINT PK AUTO_INCREMENT | 主键 |
-| `session_id` | VARCHAR(64) NOT NULL | 会话 ID |
-| `user_question` | VARCHAR(500) NOT NULL | 用户自然语言提问 |
-| `generated_sql` | TEXT | 生成的 SQL |
-| `sql_safe_passed` | TINYINT DEFAULT 1 | 是否通过只读安全校验 |
-| `exec_success` | TINYINT DEFAULT 1 | SQL 是否执行成功 |
-| `latency_ms` | INT | 响应耗时（毫秒） |
-| `ai_answer` | TEXT | AI 归因分析结论 |
-| `created_at` | DATETIME DEFAULT CURRENT_TIMESTAMP | 创建时间 |
+### 模块 3：多起点滚动回测智能备货与可核算毛利一键营销
+1. **含零销量营业日口径与多起点滚动回测备货**：
+   - 明确定义**零销量营业日口径**：窗口内凡门店存在任意订单的日期均计入营业日分母，单品当日未售出按 0 份计入，彻底消除按天气分组日均误相加偏差；
+   - 内置天气样本质量检验：仅当历史数据存在多天气分布且样本充足时启用带收缩平滑的数据驱动天气弹性系数，若因缺失天气列全部默认填「晴」则透明回退至保守先验并向页面说明；
+   - **多起点滚动回测（Rolling-Origin Backtest）**：取最近最多 7 个营业日为预测起点，逐日严格只使用目标日之前的历史数据预测当日销量，与真实成交销量对照输出无保底的 **MAE、WMAPE** 以及清晰标注为“基于成交销量口径模拟”的过量率、满足率与日均冗余差额，并绘制预测曲线 vs 实际销量对比图。
+2. **跨店严格校验与确定性可核算毛利营销**：
+   - 严格校验传入 `skuCode` 必须归属当前门店，无效编码立即报错拦截（绝不静默替换其他商品）；
+   - 读取当前门店真实 `margin_threshold`，由后端确定性核算单品安全底价（低毛利品自动锁定原价禁直降），并从门店真实数据筛选高毛利畅销明星品，精确核算**「明星品 + 目标品」组合套餐原价、套餐价、立减额、组合总成本、单套毛利与折后组合毛利率**；
+   - 华为云 MaaS 仅在后端确定性核算的价格边界内生成贴合渠道（美团团购/抖音短视频/微信社群）的高转化推广文案。
 
 ---
 
-## 4. Redis 缓存设计（华为云 Redis）
-1. **看板聚合统计缓存**：`smartshop:dashboard:overview:{days}`（TTL 300秒），在上传新流水时主动失效；接口同时返回 `fromCache` 与 `queryTimeMs` 字段，便于前端直观展示 Redis 缓存加速效果。
-2. **热销/滞销榜单**：`smartshop:rank:hot_sku`（Redis ZSet，按近 7 天销量排序）。
-3. **AI 对话上下文缓存**：`smartshop:chat:session:{sessionId}`（Redis List，保留最近 6 轮对话，TTL 1800秒）。
+## 4. 数据库表设计（MySQL 8.0 / 华为云 RDS，共 9 张核心表）
+
+数据库名：`smart_shop_copilot`（全新初始化见 `init.sql`，增量升级见 `migrate_v2_multitenant.sql` 与 `migrate_v3_admin_and_batch.sql`）：
+
+| 序号 | 表名 | 职责说明 | 租户/关键约束 |
+| :--- | :--- | :--- | :--- |
+| 1 | `sys_user` | 系统用户表（BCrypt 密码、RBAC `role_code`、`token_version`） | `UNIQUE(username)` |
+| 2 | `store_info` | 门店信息表（业态、城市、自定义低毛利红线 `margin_threshold`） | `KEY(owner_user_id)` |
+| 3 | `store_product` | 门店商品/菜品主数据表（售价、成本、保质期、在售状态） | `UNIQUE(store_id, sku_code)` |
+| 4 | `sales_order` | 门店销售订单流水表（关联 `batch_id` 与 64 位 `row_fingerprint`） | `UNIQUE(store_id, row_fingerprint)`、`KEY(store_id, sale_date)`、`KEY(store_id, batch_id)` |
+| 5 | `anomaly_alert` | 经营异常告警记录表（类型、等级、AI 差异化整改建议、处理状态） | `KEY(store_id, alert_date)` |
+| 6 | `restock_plan` | 智能备货建议记录表（目标日期、天气/节假日因子、基线与建议量） | `KEY(store_id, plan_date)` |
+| 7 | `marketing_campaign` | AI 营销方案记录表（目标商品、策略核算说明与渠道文案） | `KEY(store_id, created_at)` |
+| 8 | `ai_chat_log` | Text-to-SQL 对话与安全拦截审计日志表（SQL、安全状态、耗时） | `KEY(store_id, created_at)` |
+| 9 | `import_batch` | 账单导入批次审计表（操作人、来源类型、入库行数、支持回滚） | `KEY(store_id, created_at)`、`KEY(status, created_at)` |
 
 ---
 
-## 5. 目录结构规划
-```text
-d:\基于华为云产品打造AI创新应用\
-├── docs\                        # 需求设计文档、架构图与云码道截图素材
-│   ├── DESIGN.md                # 本设计文档
-│   └── screenshots\             # 存放云码道开发/修复/部署截图
-├── backend\                     # Spring Boot 3 后端工程（端口 8080）
-│   ├── pom.xml
-│   └── src\main\
-│       ├── java\com\smartshop\  # controller / service / mapper / entity / dto / config / ai
-│       └── resources\
-│           ├── application.yml  # 支持环境变量一键切换本地与华为云 RDS/Redis/MaaS
-│           └── sql\init.sql     # 建表脚本 + 30天脱敏门店模拟数据集
-└── frontend\                    # Vue 3 + Vite + Element Plus + ECharts 前端工程（端口 5173）
-    ├── package.json
-    └── src\
-        ├── api\                 # Axios 接口封装
-        ├── views\               # Dashboard / AiAnalyst / Restock / Marketing / DataImport
-        └── router\
-```
+## 5. Redis 缓存设计（华为云 Redis，全量按门店隔离）
+1. **看板聚合统计缓存**：`smartshop:dashboard:overview:{storeId}:{days}`（TTL 300s，含真实二维 `channelHourlyStats`），在导入流水、回滚批次、修改商品售价/成本或手动清缓存时主动失效。
+2. **热销 SKU 榜单**：`smartshop:rank:hot_sku:{storeId}`（Redis ZSet，TTL 10 分钟）。
+3. **AI 多轮对话记忆**：`smartshop:chat:session:{storeId}:{sessionId}`（Redis List，保留最近 6 轮，TTL 30 分钟）。
+4. **优雅降级与自动复检**：当 `SMARTSHOP_REDIS_ENABLED=false` 时零触碰直查库；开启后若发生网络抖动降级至本地缓存，`RedisAvailabilityProbe` 每 30 秒自动执行半开 `PING` 复检，恢复后自动切回云端 Redis。
 
 ---
 
-## 6. 核心 REST API 约定
-- `GET /api/dashboard/overview?days=30`：获取营收、毛利、订单数、客单价、趋势图、品类占比、热销/滞销榜、Redis 缓存命中与耗时信息
-- `GET /api/dashboard/alerts`：获取自动扫描的经营异常告警列表
-- `POST /api/data/import-csv`：上传 CSV 订单流水并清洗入库
-- `POST /api/data/init-demo`：一键初始化/重置 30 天脱敏模拟餐饮门店订单数据（约 1500~2000 条）
-- `POST /api/ai/ask`：Text-to-SQL 自然语言经营问答（返回安全校验状态、生成的 SQL、查询表格数据、推荐图表配置及 AI 归因总结）
-- `POST /api/restock/generate`：按目标日期、天气因子、是否节假日生成多因子智能备货建议并计算与传统备货的对比指标
-- `POST /api/marketing/generate`：针对指定滞销/主推商品一键生成多渠道营销策略与推广文案
-- `GET /api/marketing/list`：获取历史营销方案列表
+## 6. 核心 REST API 概览
+- **系统与认证**：`GET /api/system/status?reprobe=false`、`POST /api/auth/register`、`POST /api/auth/login`、`POST /api/auth/demo-login`
+- **个人与多门店**：`GET/PUT /api/user/profile`、`PUT /api/user/password`、`GET/POST/PUT/DELETE /api/stores`
+- **模块 1（经营诊断 & Smart ETL）**：`GET /api/dashboard/overview`、`GET /api/dashboard/alerts`、`POST /api/dashboard/alerts/{id}/resolve`、`GET/POST /api/dashboard/products`、`GET /api/dashboard/report`、`POST /api/dashboard/cache/clear`、`POST /api/data/infer-mapping`、`POST /api/data/import-mapped`、`POST /api/data/import-csv`、`POST /api/data/init-demo`、`GET /api/data/batches`、`POST /api/data/batches/{id}/rollback`、`POST /api/data/clear-store-data`
+- **模块 2（Text-to-SQL）**：`POST /api/ai/ask`、`GET /api/ai/logs`、`GET /api/ai/metrics`
+- **模块 3（智能备货 & 可核算营销）**：`POST /api/restock/generate`、`GET /api/restock/history`、`POST /api/marketing/generate`、`GET /api/marketing/list`
+- **平台超级管理员治理（RBAC `ADMIN`）**：`GET /api/admin/overview`、`GET /api/admin/users`、`PUT /api/admin/users/{id}/status`、`POST /api/admin/users/{id}/reset-password`、`DELETE /api/admin/users/{id}`、`GET /api/admin/stores`、`POST /api/admin/stores/{id}/clear-data`、`DELETE /api/admin/stores/{id}`、`GET /api/admin/batches`、`POST /api/admin/batches/{id}/rollback`

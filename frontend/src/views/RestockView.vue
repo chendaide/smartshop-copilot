@@ -4,7 +4,7 @@
     <div class="page-head">
       <div>
         <h1 class="page-title">智能备货</h1>
-        <p class="page-sub">结合近 7 日销量衰减、天气与节假日多因子模型，动态生成明日降本采购清单</p>
+        <p class="page-sub">基于含零销量营业日口径、近 7/30 日趋势与周期因子生成明日备货单，并附多起点历史销量滚动回测</p>
       </div>
       <div class="head-actions">
         <button type="button" class="btn-ghost" :disabled="!items.length" @click="exportCsv">
@@ -43,36 +43,98 @@
       </div>
     </section>
 
-    <!-- 4 列量化降本 KPI -->
+    <!-- 口径与天气样本质量透明说明条 -->
+    <section v-if="summary" class="policy-banner">
+      <span
+        class="pill-badge"
+        :class="summary.weatherSampleMode === 'DATA_DRIVEN' ? 'pill-green' : 'pill-amber'"
+      >
+        {{ summary.weatherSampleMode === 'DATA_DRIVEN' ? '历史多天气弹性驱动' : '天气样本单一 · 保守先验' }}
+      </span>
+      <span class="policy-text">
+        {{ summary.weatherSampleNote }} · 统计口径：近 {{ summary.historyBusinessDays ?? 0 }} 个营业日（{{ summary.zeroSalesDayPolicy }}）
+      </span>
+    </section>
+
+    <!-- 4 列严谨量化 KPI（零人造保底，清晰标注回测与模拟口径） -->
     <section class="kpi-grid" v-if="summary">
       <div class="kpi-box">
         <div class="kpi-label">AI 建议备货总量</div>
         <div class="kpi-val num-tabular">{{ summary.totalRecommendedQty }} <small>份</small></div>
         <div class="kpi-foot num-tabular">传统固定经验：{{ summary.totalBaselineQty }} 份</div>
       </div>
+
       <div class="kpi-box">
         <div class="kpi-label">预计明日原料成本</div>
         <div class="kpi-val num-tabular">¥ {{ summary.totalEstimatedCost }}</div>
-        <div class="kpi-foot">已按近 7 日滞销趋势压减冗余</div>
+        <div class="kpi-foot num-tabular">传统经验成本：¥ {{ summary.totalBaselineCost ?? summary.totalEstimatedCost }}</div>
       </div>
+
       <div class="kpi-box">
-        <div class="kpi-label">模拟食材损耗优化</div>
-        <div class="kpi-val num-tabular text-green">↓ {{ summary.wasteReductionPct }}%</div>
-        <div class="kpi-foot num-tabular">传统 {{ summary.baselineWasteRatePct }}% → AI {{ summary.aiWasteRatePct }}%</div>
+        <div class="kpi-label">滚动回测销量误差 (WMAPE)</div>
+        <div v-if="backtest?.available" class="kpi-val num-tabular" :class="wmapeImproved ? 'text-green' : 'text-blue'">
+          {{ backtest.aiWmapePct }}%
+        </div>
+        <div v-else class="kpi-val num-tabular muted-val">样本不足</div>
+        <div class="kpi-foot num-tabular">
+          <template v-if="backtest?.available">
+            基线 {{ backtest.baselineWmapePct }}% · MAE {{ backtest.aiMae }} vs {{ backtest.baselineMae }}（{{ backtest.originDays }} 起点）
+          </template>
+          <template v-else>
+            需至少 8 个营业日流水以运行多起点回测
+          </template>
+        </div>
       </div>
+
       <div class="kpi-box">
-        <div class="kpi-label">预计单日报损节省</div>
-        <div class="kpi-val num-tabular text-blue">¥ {{ summary.estimatedDailySavingYuan }}</div>
-        <div class="kpi-foot num-tabular">折合单店月均省 ¥ {{ (Number(summary.estimatedDailySavingYuan) * 30).toFixed(0) }}</div>
+        <div class="kpi-label">历史成交口径模拟冗余对比</div>
+        <div v-if="backtest?.available" class="kpi-val num-tabular" :class="Number(backtest.simOverstockReductionPct) > 0 ? 'text-green' : 'text-blue'">
+          {{ backtest.aiSimOverstockRatePct }}%
+        </div>
+        <div v-else class="kpi-val num-tabular muted-val">—</div>
+        <div class="kpi-foot num-tabular">
+          <template v-if="backtest?.available">
+            基线模拟过量 {{ backtest.baselineSimOverstockRatePct }}% · 模拟满足率 {{ backtest.aiSimFillRatePct }}% · 日均差额 ¥{{ backtest.simDailySavingYuan }}
+          </template>
+          <template v-else>
+            以成交销量近似需求（非真实库存盘点报损）
+          </template>
+        </div>
       </div>
+    </section>
+
+    <!-- 多起点滚动回测验证区：真实成交销量 vs 传统基线 vs AI 预测 -->
+    <section class="surface-card" v-if="backtest">
+      <div class="block-header">
+        <div>
+          <div class="block-title">多起点历史销量滚动回测验证（Rolling-Origin Backtest）</div>
+          <div class="block-subtitle">
+            {{ backtest.available
+              ? `回测窗口 ${backtest.startDate} 至 ${backtest.endDate}（共 ${backtest.originDays} 个独立预测起点，仅用预测日之前历史数据，零未来数据泄漏）`
+              : backtest.reason }}
+          </div>
+        </div>
+        <div v-if="backtest.available" class="mini-legend">
+          <span class="lg-item"><i class="lg-dot dark"></i>实际成交销量</span>
+          <span class="lg-item"><i class="lg-dot blue"></i>AI 多因子预测</span>
+          <span class="lg-item"><i class="lg-dot purple"></i>传统基线预测</span>
+        </div>
+      </div>
+
+      <template v-if="backtest.available">
+        <div ref="backtestChartRef" class="chart-box backtest-chart"></div>
+        <div class="sim-disclaimer">
+          <strong>口径说明：</strong>{{ backtest.methodologyNote }}
+        </div>
+      </template>
     </section>
 
     <!-- 双色圆角分组柱状对比图 -->
     <section class="surface-card" v-if="items.length">
       <div class="block-header">
         <div>
-          <div class="block-title">传统经验备货 vs AI 多因子建议备货</div>
-          <div class="block-subtitle">浅紫柱为传统固定经验量，电光蓝柱为 AI 结合天气与滞销趋势优化后的精准建议量</div>
+          <div class="block-title">明日备货量对比：传统经验 vs AI 多因子建议</div>
+          <div class="block-subtitle">浅紫柱为传统固定经验量（全窗口营业日均 × 1.15），电光蓝柱为 AI 结合近 7 日动销趋势、周期与保质期后的建议量</div>
         </div>
         <div class="mini-legend">
           <span class="lg-item"><i class="lg-sq purple"></i>传统经验</span>
@@ -96,14 +158,15 @@
           </template>
         </el-table-column>
         <el-table-column prop="category" label="品类" width="96" />
-        <el-table-column prop="avg7Qty" label="近7日均销" width="95" />
-        <el-table-column prop="baselineQty" label="传统经验量" width="98" />
-        <el-table-column label="AI 建议备货" width="118">
+        <el-table-column prop="avg7Qty" label="近7日均销" width="92" />
+        <el-table-column prop="predictedDemand" label="预测需求" width="88" />
+        <el-table-column prop="baselineQty" label="传统经验量" width="96" />
+        <el-table-column label="AI 建议备货" width="114">
           <template #default="{ row }">
             <strong class="ai-qty num-tabular">{{ row.recommendedQty }} 份</strong>
           </template>
         </el-table-column>
-        <el-table-column label="较传统调整" width="108">
+        <el-table-column label="较传统调整" width="106">
           <template #default="{ row }">
             <span
               class="pill-badge num-tabular"
@@ -113,7 +176,7 @@
             </span>
           </template>
         </el-table-column>
-        <el-table-column label="预估成本" width="104">
+        <el-table-column label="预估成本" width="100">
           <template #default="{ row }">
             <span class="num-tabular">¥ {{ row.estimatedCost }}</span>
           </template>
@@ -125,7 +188,7 @@
 </template>
 
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import * as echarts from 'echarts'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
@@ -144,57 +207,141 @@ const weatherOptions = [
 
 const loading = ref(false)
 const summary = ref<any>(null)
+const backtest = ref<any>(null)
 const items = ref<any[]>([])
 const barChartRef = ref<HTMLElement | null>(null)
-let chartInst: echarts.ECharts | null = null
+const backtestChartRef = ref<HTMLElement | null>(null)
+let barChartInst: echarts.ECharts | null = null
+let backtestChartInst: echarts.ECharts | null = null
 
-const renderChart = () => {
-  if (chartInst) chartInst.dispose()
-  if (!barChartRef.value || !items.value.length) return
-  chartInst = echarts.init(barChartRef.value)
-  chartInst.setOption({
-    tooltip: {
-      trigger: 'axis',
-      backgroundColor: '#0B0D12',
-      borderWidth: 0,
-      textStyle: { color: '#fff', fontSize: 12 }
-    },
-    grid: { left: 42, right: 16, top: 20, bottom: 48 },
-    xAxis: {
-      type: 'category',
-      axisLine: { show: false },
-      axisTick: { show: false },
-      axisLabel: { rotate: 18, color: '#64748B', fontSize: 11 },
-      data: items.value.map((i) => i.productName)
-    },
-    yAxis: {
-      type: 'value',
-      axisLabel: { color: '#94A3B8', fontSize: 11 },
-      splitLine: { lineStyle: { color: '#F1F5F9', type: 'dashed' } }
-    },
-    series: [
-      {
-        name: '传统固定经验备货',
-        type: 'bar',
-        barMaxWidth: 16,
-        itemStyle: { color: '#DDD6FE', borderRadius: [6, 6, 0, 0] },
-        data: items.value.map((i) => i.baselineQty)
+const wmapeImproved = computed(() => {
+  if (!backtest.value?.available) return false
+  return Number(backtest.value.aiWmapePct) <= Number(backtest.value.baselineWmapePct)
+})
+
+const renderCharts = () => {
+  if (barChartInst) {
+    barChartInst.dispose()
+    barChartInst = null
+  }
+  if (backtestChartInst) {
+    backtestChartInst.dispose()
+    backtestChartInst = null
+  }
+
+  // 1. 多起点滚动回测折线对比图
+  if (backtestChartRef.value && backtest.value?.available && backtest.value?.dailySeries?.length) {
+    const series = backtest.value.dailySeries
+    backtestChartInst = echarts.init(backtestChartRef.value)
+    backtestChartInst.setOption({
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#0B0D12',
+        borderWidth: 0,
+        textStyle: { color: '#fff', fontSize: 12 },
+        formatter: (params: any[]) => {
+          if (!Array.isArray(params) || !params.length) return ''
+          const idx = params[0].dataIndex
+          const meta = series[idx]
+          const tag = `${meta.date}（${meta.isWeekend ? '周末' : '工作日'} · ${meta.weather}）`
+          const lines = params.map((p: any) => `${p.marker}${p.seriesName}：<strong>${p.value}</strong> 份`)
+          return `${tag}<br/>${lines.join('<br/>')}`
+        }
       },
-      {
-        name: 'AI 多因子建议备货',
-        type: 'bar',
-        barMaxWidth: 16,
-        itemStyle: {
-          color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
-            { offset: 0, color: '#2563EB' },
-            { offset: 1, color: '#4F46E5' }
-          ]),
-          borderRadius: [6, 6, 0, 0]
+      grid: { left: 46, right: 20, top: 20, bottom: 28 },
+      xAxis: {
+        type: 'category',
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { color: '#64748B', fontSize: 11 },
+        data: series.map((d: any) => `${String(d.date).slice(5)}${d.isWeekend ? '(休)' : ''}`)
+      },
+      yAxis: {
+        type: 'value',
+        name: '总销量(份)',
+        nameTextStyle: { color: '#94A3B8', fontSize: 11 },
+        axisLabel: { color: '#94A3B8', fontSize: 11 },
+        splitLine: { lineStyle: { color: '#F1F5F9', type: 'dashed' } }
+      },
+      series: [
+        {
+          name: '实际成交销量',
+          type: 'line',
+          smooth: 0.25,
+          symbolSize: 7,
+          lineStyle: { width: 2.5, color: '#0F172A' },
+          itemStyle: { color: '#0F172A' },
+          data: series.map((d: any) => Number(d.actualQty))
         },
-        data: items.value.map((i) => i.recommendedQty)
-      }
-    ]
-  })
+        {
+          name: 'AI 多因子预测',
+          type: 'line',
+          smooth: 0.25,
+          symbolSize: 6,
+          lineStyle: { width: 2.2, color: '#2563EB' },
+          itemStyle: { color: '#2563EB' },
+          data: series.map((d: any) => Number(d.aiPredictedQty))
+        },
+        {
+          name: '传统固定基线预测',
+          type: 'line',
+          smooth: 0.25,
+          symbolSize: 5,
+          lineStyle: { width: 1.8, type: 'dashed', color: '#8B5CF6' },
+          itemStyle: { color: '#8B5CF6' },
+          data: series.map((d: any) => Number(d.baselinePredictedQty))
+        }
+      ]
+    })
+  }
+
+  // 2. 明日建议备货分组柱状图
+  if (barChartRef.value && items.value.length) {
+    barChartInst = echarts.init(barChartRef.value)
+    barChartInst.setOption({
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: '#0B0D12',
+        borderWidth: 0,
+        textStyle: { color: '#fff', fontSize: 12 }
+      },
+      grid: { left: 42, right: 16, top: 20, bottom: 48 },
+      xAxis: {
+        type: 'category',
+        axisLine: { show: false },
+        axisTick: { show: false },
+        axisLabel: { rotate: 18, color: '#64748B', fontSize: 11 },
+        data: items.value.map((i) => i.productName)
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: '#94A3B8', fontSize: 11 },
+        splitLine: { lineStyle: { color: '#F1F5F9', type: 'dashed' } }
+      },
+      series: [
+        {
+          name: '传统固定经验备货',
+          type: 'bar',
+          barMaxWidth: 16,
+          itemStyle: { color: '#DDD6FE', borderRadius: [6, 6, 0, 0] },
+          data: items.value.map((i) => i.baselineQty)
+        },
+        {
+          name: 'AI 多因子建议备货',
+          type: 'bar',
+          barMaxWidth: 16,
+          itemStyle: {
+            color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+              { offset: 0, color: '#2563EB' },
+              { offset: 1, color: '#4F46E5' }
+            ]),
+            borderRadius: [6, 6, 0, 0]
+          },
+          data: items.value.map((i) => i.recommendedQty)
+        }
+      ]
+    })
+  }
 }
 
 const generatePlan = async () => {
@@ -206,10 +353,11 @@ const generatePlan = async () => {
       isHoliday: isHoliday.value
     })
     summary.value = data.summary
+    backtest.value = data.backtest || null
     items.value = data.items || []
     await nextTick()
-    renderChart()
-    ElMessage.success('智能备货清单已生成并持久化入库')
+    renderCharts()
+    ElMessage.success('智能备货清单已生成并完成多起点历史销量滚动回测')
   } catch (err: any) {
     ElMessage.error(err.message)
   } finally {
@@ -218,9 +366,12 @@ const generatePlan = async () => {
 }
 
 const exportCsv = () => {
-  const header = 'SKU,商品名称,品类,传统经验量,AI建议备货量,预估成本(元),预测依据\n'
+  const header = 'SKU,商品名称,品类,近7日均销,预测需求,传统经验量,AI建议备货量,预估成本(元),预测依据\n'
   const body = items.value
-    .map((i) => `${i.skuCode},${i.productName},${i.category},${i.baselineQty},${i.recommendedQty},${i.estimatedCost},"${i.reason}"`)
+    .map(
+      (i) =>
+        `${i.skuCode},${i.productName},${i.category},${i.avg7Qty},${i.predictedDemand},${i.baselineQty},${i.recommendedQty},${i.estimatedCost},"${String(i.reason || '').replace(/"/g, '""')}"`
+    )
     .join('\n')
   const blob = new Blob(['\uFEFF' + header + body], { type: 'text/csv;charset=utf-8;' })
   const url = URL.createObjectURL(blob)
@@ -231,7 +382,10 @@ const exportCsv = () => {
   URL.revokeObjectURL(url)
 }
 
-const handleResize = () => chartInst?.resize()
+const handleResize = () => {
+  barChartInst?.resize()
+  backtestChartInst?.resize()
+}
 
 onMounted(() => {
   generatePlan()
@@ -240,7 +394,8 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
-  if (chartInst) chartInst.dispose()
+  if (barChartInst) barChartInst.dispose()
+  if (backtestChartInst) backtestChartInst.dispose()
 })
 </script>
 
@@ -248,7 +403,7 @@ onBeforeUnmount(() => {
 .restock-page {
   display: flex;
   flex-direction: column;
-  gap: 24px;
+  gap: 20px;
 }
 
 .page-head {
@@ -331,6 +486,23 @@ onBeforeUnmount(() => {
   font-weight: 700;
 }
 
+.policy-banner {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 11px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid var(--glass-border);
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+}
+
+.policy-text {
+  line-height: 1.5;
+}
+
 .kpi-box {
   background: var(--glass-bg);
   backdrop-filter: var(--glass-blur);
@@ -355,6 +527,11 @@ onBeforeUnmount(() => {
   letter-spacing: -0.02em;
 }
 
+.kpi-val.muted-val {
+  font-size: 20px;
+  color: var(--ink-muted);
+}
+
 .kpi-val small {
   font-size: 13px;
   font-weight: 500;
@@ -367,6 +544,7 @@ onBeforeUnmount(() => {
 .kpi-foot {
   font-size: 12px;
   color: var(--ink-muted);
+  line-height: 1.45;
 }
 
 .mini-legend {
@@ -392,9 +570,35 @@ onBeforeUnmount(() => {
 .lg-sq.purple { background: #ddd6fe; }
 .lg-sq.blue { background: #2563eb; }
 
+.lg-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.lg-dot.dark { background: #0f172a; }
+.lg-dot.blue { background: #2563eb; }
+.lg-dot.purple { background: #8b5cf6; }
+
 .chart-box {
   height: 280px;
   width: 100%;
+}
+
+.backtest-chart {
+  height: 230px;
+}
+
+.sim-disclaimer {
+  margin-top: 10px;
+  padding: 10px 14px;
+  border-radius: 10px;
+  background: rgba(248, 250, 252, 0.78);
+  border: 1px solid var(--border-hairline);
+  font-size: 12px;
+  color: var(--ink-muted);
+  line-height: 1.55;
 }
 
 .sku-name {

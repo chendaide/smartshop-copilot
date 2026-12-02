@@ -6,9 +6,14 @@
         <h1 class="page-title">AI 副驾分析</h1>
         <p class="page-sub">安全可控 Text-to-SQL 对话式经营分析智能体，自动执行只读沙箱校验并生成可视化归因</p>
       </div>
-      <span class="pill-badge" :class="metrics.maasMode === 'REAL_MAAS' ? 'pill-green' : 'pill-lavender'">
-        {{ metrics.maasMode === 'REAL_MAAS' ? '华为云 MaaS 推理引擎' : '语义推理引擎（配 Key 切 MaaS）' }}
-      </span>
+      <div class="head-badges">
+        <span class="pill-badge pill-blue num-tabular">
+          {{ metrics.readonlyIsolated ? '独立只读账号隔离' : '只读沙箱保护' }} · {{ metrics.queryTimeoutSeconds ?? 5 }}s 超时
+        </span>
+        <span class="pill-badge" :class="metrics.maasMode === 'REAL_MAAS' ? 'pill-green' : 'pill-lavender'">
+          {{ metrics.maasMode === 'REAL_MAAS' ? '华为云 MaaS 推理引擎' : '语义推理引擎（配 Key 切 MaaS）' }}
+        </span>
+      </div>
     </div>
 
     <!-- 极简 4 格量化评测指标带 -->
@@ -81,6 +86,8 @@
               >
                 {{ rec.chatOnly ? '智能对话引导' : rec.sqlSafePassed ? '只读安全校验通过' : '安全沙箱已拦截' }}
               </span>
+              <span v-if="rec.selfCorrected" class="pill-badge pill-blue">SQL 语法自动修正</span>
+              <span v-if="rec.degraded" class="pill-badge pill-amber" :title="rec.degradedReason">MaaS 降级兜底</span>
               <span class="pill-badge pill-lavender num-tabular">{{ rec.latencyMs }} ms</span>
               <button
                 v-if="!rec.chatOnly && (rec.safeSql || rec.rawSql)"
@@ -335,6 +342,13 @@ onMounted(() => {
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 12px;
+}
+
+.head-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .page-title {

@@ -66,14 +66,23 @@ smartshop:
     # 环境变量 SMARTSHOP_REDIS_ENABLED=true 时启用 Redis，不可达则自动降级为直查数据库
     enabled: ${SMARTSHOP_REDIS_ENABLED:false}
   maas:
-    # 华为云 MaaS API Key：为空时进入演示 Mock 模式；配置后为真实 MaaS 模式（本阶段仅标记不调用）
+    # 华为云 MaaS API Key：为空时进入演示 Mock 模式；配置后为真实 MaaS 模式
     api-key: ${MAAS_API_KEY:}
-    # OpenAI 兼容的 MaaS 接入点地址（以控制台实际下发为准）
-    endpoint: ${MAAS_ENDPOINT:https://api.modelarts-maas.com/v1/chat/completions}
+    # OpenAI 兼容的 MaaS 接入点地址（请按实际部署区域与 ModelArts Studio 控制台下发地址核对配置）
+    endpoint: ${MAAS_ENDPOINT:https://api.modelarts-maas.com/openai/v1/chat/completions}
     # 推理模型名称
     model: ${MAAS_MODEL:DeepSeek-V3}
     # 调用超时时间（毫秒）
     timeout: ${MAAS_TIMEOUT_MS:30000}
+  ai-sql:
+    # Text-to-SQL 单次查询执行超时上限（秒），防止复杂聚合拖垮数据库连接池
+    query-timeout-seconds: ${AI_SQL_QUERY_TIMEOUT_SECONDS:5}
+    # Text-to-SQL 最大返回行数兜底限制
+    max-rows: ${AI_SQL_MAX_ROWS:100}
+    # 可选独立只读数据库账号（对外部署强烈建议在华为云 RDS 创建仅具 SELECT 权限的账号并注入）
+    readonly-url: ${AI_READONLY_DB_URL:}
+    readonly-username: ${AI_READONLY_DB_USERNAME:}
+    readonly-password: ${AI_READONLY_DB_PASSWORD:}
   jwt:
     # JWT 签名密钥（生产/云端环境必须通过环境变量 JWT_SECRET 配置至少 32 字节强随机密钥；本地开发未配置时自动生成进程级随机密钥）
     secret: ${JWT_SECRET:}

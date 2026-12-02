@@ -585,4 +585,300 @@ class SmartEtlMappingTest {
             UserContext.clear();
         }
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldInferPizzaSupermarketChineseRestaurantAndDeliveryHeaders() {
+        DataImportService service = createServiceForInfer();
+
+        // 1. 超市零售 POS（含真实成本列 cogs）
+        Map<String, Object> superRes = service.inferMapping(Map.of(
+                "fileName", "supermarket_sales.csv",
+                "headers", List.of("Invoice ID", "Branch", "City", "Customer type", "Gender", "Product line",
+                        "Unit price", "Quantity", "Tax 5%", "Total", "Date", "Time", "Payment", "cogs",
+                        "gross margin percentage", "gross income", "Rating"),
+                "sampleRows", List.of(List.of("750-67-8428", "A", "Yangon", "Member", "Female", "Health and beauty",
+                        "74.69", "7", "26.1415", "548.9715", "1/5/2019", "13:08", "Ewallet", "522.83",
+                        "4.761904762", "26.1415", "9.1"))
+        ));
+        Map<String, String> superMap = (Map<String, String>) superRes.get("mapping");
+        assertEquals("Invoice ID", superMap.get("orderNo"));
+        assertEquals("Date", superMap.get("saleDate"));
+        assertEquals("Time", superMap.get("saleHour"));
+        assertEquals("Branch", superMap.get("channel"));
+        assertEquals("Product line", superMap.get("productName"));
+        assertEquals("Quantity", superMap.get("quantity"));
+        assertEquals("Unit price", superMap.get("unitPrice"));
+        assertEquals("Total", superMap.get("revenue"));
+        assertEquals("cogs", superMap.get("costAmount"));
+
+        // 2. 披萨餐厅 POS（应将 pizza_name_id 映射为 skuCode，避免误用行号 pizza_id）
+        Map<String, Object> pizzaRes = service.inferMapping(Map.of(
+                "fileName", "pizza_sales.csv",
+                "headers", List.of("pizza_id", "order_id", "pizza_name_id", "quantity", "order_date",
+                        "order_time", "unit_price", "total_price", "pizza_size", "pizza_category",
+                        "pizza_ingredients", "pizza_name"),
+                "sampleRows", List.of(List.of("1", "1", "hawaiian_m", "1", "2015-01-01",
+                        "11:38:36", "13.25", "13.25", "M", "Classic", "Ham", "The Hawaiian Pizza"))
+        ));
+        Map<String, String> pizzaMap = (Map<String, String>) pizzaRes.get("mapping");
+        assertEquals("order_id", pizzaMap.get("orderNo"));
+        assertEquals("pizza_name_id", pizzaMap.get("skuCode"));
+        assertEquals("pizza_name", pizzaMap.get("productName"));
+        assertEquals("pizza_category", pizzaMap.get("category"));
+        assertEquals("total_price", pizzaMap.get("revenue"));
+        assertEquals("unit_price", pizzaMap.get("unitPrice"));
+
+        // 3. 中式餐饮 POS（日期时间合并列 place_order_time）
+        Map<String, Object> cnRes = service.inferMapping(Map.of(
+                "fileName", "餐饮销售数据源1.xlsx",
+                "headers", List.of("detail_id", "order_id", "dishes_id", "dishes_name", "itemis_add",
+                        "counts", "amounts", "place_order_time", "add_inprice", "picture_file"),
+                "sampleRows", List.of(List.of("2956", "417", "610062", "蒜蓉生蚝", "0",
+                        "1", "49", "2025-08-01 11:05:00", "0", "caipu/104001.jpg"))
+        ));
+        Map<String, String> cnMap = (Map<String, String>) cnRes.get("mapping");
+        assertEquals("order_id", cnMap.get("orderNo"));
+        assertEquals("dishes_id", cnMap.get("skuCode"));
+        assertEquals("dishes_name", cnMap.get("productName"));
+        assertEquals("counts", cnMap.get("quantity"));
+        assertEquals("amounts", cnMap.get("revenue"));
+        assertEquals("place_order_time", cnMap.get("saleDate"));
+
+        // 4. 国内多门店外卖订单表（orders.csv）
+        Map<String, Object> deliveryRes = service.inferMapping(Map.of(
+                "fileName", "orders.csv",
+                "headers", List.of("addTime", "下单日期", "下单日期时间", "下单时间", "品牌名称", "城市", "平台",
+                        "用户id", "订单id", "订单状态", "门店名称", "菜品个数", "订单金额", "用户实付", "商家实收"),
+                "sampleRows", List.of(List.of("2020/8/1 9:22", "2020-07-28", "2020-07-28 11:01:00", "11:01:28",
+                        "拌客（武宁路店）", "上海", "eleme", "35344964", "5004510000000000000", "settled",
+                        "拌客干拌麻辣烫(武宁路店)", "11", "43.8", "6.8", "0"))
+        ));
+        Map<String, String> deliveryMap = (Map<String, String>) deliveryRes.get("mapping");
+        assertEquals("订单id", deliveryMap.get("orderNo"));
+        assertEquals("下单日期", deliveryMap.get("saleDate"));
+        assertEquals("下单时间", deliveryMap.get("saleHour"));
+        assertEquals("平台", deliveryMap.get("channel"));
+        assertEquals("菜品个数", deliveryMap.get("quantity"));
+        assertEquals("订单金额", deliveryMap.get("revenue"));
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldEstimateCategoryAwareVariedMarginsUseRealCogsAndExtractHour() {
+        SalesOrderMapper orderMapper = mock(SalesOrderMapper.class);
+        StoreProductMapper productMapper = mock(StoreProductMapper.class);
+        AnomalyAlertMapper alertMapper = mock(AnomalyAlertMapper.class);
+        ImportBatchMapper batchMapper = mock(ImportBatchMapper.class);
+        CacheSupportService cacheService = mock(CacheSupportService.class);
+        JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
+        ObjectMapper mapper = new ObjectMapper();
+        MaasClient maasClient = new MaasClient(new SmartShopProperties(), mapper);
+
+        DataImportService service = new DataImportService(
+                orderMapper, productMapper, alertMapper, null, null, null, batchMapper, cacheService, jdbcTemplate, maasClient, mapper);
+
+        when(productMapper.selectList(any())).thenReturn(List.of());
+        when(orderMapper.selectList(any())).thenReturn(List.of());
+        when(batchMapper.insert(any(ImportBatch.class))).thenAnswer(inv -> {
+            ImportBatch b = inv.getArgument(0);
+            b.setId(200L);
+            return 1;
+        });
+        when(jdbcTemplate.batchUpdate(anyString(), anyList())).thenReturn(new int[]{1, 1, 1, 1});
+        when(orderMapper.selectCount(any())).thenReturn(4L);
+
+        // 1. 无成本列中餐账单：应按品类拉开真实成本率，并从 place_order_time 提取真实下单小时（19 点）
+        Map<String, Object> cnReq = Map.of(
+                "fileName", "餐饮销售数据源1.xlsx",
+                "mapping", Map.of(
+                        "orderNo", "order_id",
+                        "saleDate", "place_order_time",
+                        "skuCode", "dishes_id",
+                        "productName", "dishes_name",
+                        "quantity", "counts",
+                        "revenue", "amounts"
+                ),
+                "options", Map.of("alignDatesToRecent", false, "clearExisting", false, "defaultCostRatePct", 42),
+                "rows", List.of(
+                        Map.of("order_id", "1", "place_order_time", "2025-08-01 19:20:00", "dishes_id", "101", "dishes_name", "蒜蓉生蚝", "counts", "1", "amounts", "100.00"),
+                        Map.of("order_id", "2", "place_order_time", "2025-08-01 19:25:00", "dishes_id", "102", "dishes_name", "大蒜苋菜", "counts", "1", "amounts", "100.00"),
+                        Map.of("order_id", "3", "place_order_time", "2025-08-01 20:10:00", "dishes_id", "103", "dishes_name", "百威啤酒罐装", "counts", "1", "amounts", "100.00"),
+                        Map.of("order_id", "4", "place_order_time", "2025-08-01 12:05:00", "dishes_id", "104", "dishes_name", "白饭/小碗", "counts", "1", "amounts", "100.00")
+                )
+        );
+
+        UserContext.set(1L, "owner", 10L);
+        try {
+            service.importMappedData(cnReq);
+
+            ArgumentCaptor<List<Object[]>> orderArgsCaptor = ArgumentCaptor.forClass(List.class);
+            verify(jdbcTemplate).batchUpdate(contains("INTO sales_order"), orderArgsCaptor.capture());
+            List<Object[]> rows = orderArgsCaptor.getValue();
+            // 参数顺序：4=sale_hour, 7=product_name, 10=cost_amount, 11=profit
+            assertEquals(19, rows.get(0)[4]); // 从 place_order_time 提取到 19 点，而非默认 12 点
+            assertEquals(20, rows.get(2)[4]);
+
+            BigDecimal oysterCost = (BigDecimal) rows.get(0)[10];
+            BigDecimal vegCost = (BigDecimal) rows.get(1)[10];
+            BigDecimal beerCost = (BigDecimal) rows.get(2)[10];
+            BigDecimal riceCost = (BigDecimal) rows.get(3)[10];
+
+            // 海鲜硬菜成本率应落在 [56, 78]，素菜 [22, 35]，啤酒 [48, 66]，白饭 [20, 33]，绝不全是 42.00（58% 毛利）
+            assertTrue(oysterCost.compareTo(new BigDecimal("56.00")) >= 0 && oysterCost.compareTo(new BigDecimal("78.00")) <= 0);
+            assertTrue(vegCost.compareTo(new BigDecimal("22.00")) >= 0 && vegCost.compareTo(new BigDecimal("35.00")) <= 0);
+            assertTrue(beerCost.compareTo(new BigDecimal("48.00")) >= 0 && beerCost.compareTo(new BigDecimal("66.00")) <= 0);
+            assertTrue(riceCost.compareTo(new BigDecimal("20.00")) >= 0 && riceCost.compareTo(new BigDecimal("33.00")) <= 0);
+            assertTrue(oysterCost.compareTo(vegCost) > 0);
+
+            // 2. 带真实 cogs 成本列的超市数据：必须直接采用真实 cogs 成本（522.83），绝不回退估算
+            when(orderMapper.selectCount(any())).thenReturn(1L);
+            Map<String, Object> superReq = Map.of(
+                    "fileName", "supermarket_sales.csv",
+                    "mapping", Map.of(
+                            "orderNo", "Invoice ID",
+                            "saleDate", "Date",
+                            "saleHour", "Time",
+                            "channel", "Branch",
+                            "productName", "Product line",
+                            "quantity", "Quantity",
+                            "unitPrice", "Unit price",
+                            "revenue", "Total",
+                            "costAmount", "cogs"
+                    ),
+                    "options", Map.of("alignDatesToRecent", false, "clearExisting", false, "costMode", "auto"),
+                    "rows", List.of(Map.of(
+                            "Invoice ID", "750-67-8428",
+                            "Date", "1/5/2019",
+                            "Time", "13:08",
+                            "Branch", "A",
+                            "Product line", "Health and beauty",
+                            "Quantity", "7",
+                            "Unit price", "74.69",
+                            "Total", "548.97",
+                            "cogs", "522.83"
+                    ))
+            );
+            Map<String, Object> superReport = service.importMappedData(superReq);
+            assertEquals(0, superReport.get("estimatedCostRows"));
+
+            ArgumentCaptor<List<Object[]>> allOrderCalls = ArgumentCaptor.forClass(List.class);
+            verify(jdbcTemplate, org.mockito.Mockito.times(2)).batchUpdate(contains("INTO sales_order"), allOrderCalls.capture());
+            Object[] superRow = allOrderCalls.getAllValues().get(1).get(0);
+            assertEquals(new BigDecimal("522.83"), superRow[10]);
+            assertEquals(new BigDecimal("26.14"), superRow[11]);
+        } finally {
+            UserContext.clear();
+        }
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void shouldAppendMultipleChunksIntoSingleBatchWithUnifiedDateShift() {
+        SalesOrderMapper orderMapper = mock(SalesOrderMapper.class);
+        StoreProductMapper productMapper = mock(StoreProductMapper.class);
+        AnomalyAlertMapper alertMapper = mock(AnomalyAlertMapper.class);
+        ImportBatchMapper batchMapper = mock(ImportBatchMapper.class);
+        CacheSupportService cacheService = mock(CacheSupportService.class);
+        JdbcTemplate jdbcTemplate = mock(JdbcTemplate.class);
+        ObjectMapper mapper = new ObjectMapper();
+        MaasClient maasClient = new MaasClient(new SmartShopProperties(), mapper);
+
+        DataImportService service = new DataImportService(
+                orderMapper, productMapper, alertMapper, null, null, null, batchMapper, cacheService, jdbcTemplate, maasClient, mapper);
+
+        ImportBatch storedBatch = new ImportBatch();
+        when(productMapper.selectList(any())).thenReturn(List.of());
+        when(orderMapper.selectList(any())).thenReturn(List.of());
+        when(batchMapper.insert(any(ImportBatch.class))).thenAnswer(inv -> {
+            ImportBatch b = inv.getArgument(0);
+            b.setId(301L);
+            storedBatch.setId(301L);
+            storedBatch.setStoreId(b.getStoreId());
+            storedBatch.setStatus(1);
+            storedBatch.setTotalRows(b.getTotalRows());
+            storedBatch.setImportedRows(b.getImportedRows());
+            storedBatch.setNewSkuCount(b.getNewSkuCount());
+            storedBatch.setAlignedDateRange(b.getAlignedDateRange());
+            return 1;
+        });
+        when(batchMapper.selectById(301L)).thenReturn(storedBatch);
+        when(batchMapper.updateById(any(ImportBatch.class))).thenAnswer(inv -> {
+            ImportBatch b = inv.getArgument(0);
+            storedBatch.setTotalRows(b.getTotalRows());
+            storedBatch.setImportedRows(b.getImportedRows());
+            storedBatch.setNewSkuCount(b.getNewSkuCount());
+            storedBatch.setAlignedDateRange(b.getAlignedDateRange());
+            return 1;
+        });
+        when(jdbcTemplate.batchUpdate(anyString(), anyList())).thenReturn(new int[]{1});
+        // 优先走 jdbcTemplate 直查实时批次行数（绕过同事务 MyBatis 一级缓存）：第 1 片写后=1；第 2 片写前=1、写后=2
+        when(jdbcTemplate.queryForObject(contains("COUNT(*) FROM sales_order"), org.mockito.ArgumentMatchers.eq(Integer.class), any(), any()))
+                .thenReturn(1, 1, 2);
+
+        Map<String, String> mapping = Map.of(
+                "orderNo", "order_no",
+                "saleDate", "sale_date",
+                "productName", "product_name",
+                "quantity", "qty",
+                "revenue", "revenue"
+        );
+
+        UserContext.set(1L, "owner", 10L);
+        try {
+            // 第 1 片（原始日期 2023-01-10，全文件基准最新日期 referenceMaxDate=2023-06-30，isFinalChunk=false）
+            Map<String, Object> chunk1 = Map.of(
+                    "fileName", "large_pos_100k.csv",
+                    "mapping", mapping,
+                    "options", Map.of(
+                            "alignDatesToRecent", true,
+                            "clearExisting", false,
+                            "isFinalChunk", false,
+                            "referenceMaxDate", "2023-06-30"
+                    ),
+                    "rows", List.of(Map.of(
+                            "order_no", "BIG-001", "sale_date", "2023-01-10", "product_name", "生椰拿铁", "qty", "1", "revenue", "19.00"
+                    ))
+            );
+            Map<String, Object> r1 = service.importMappedData(chunk1);
+            assertEquals(301L, r1.get("batchId"));
+            assertEquals(1, r1.get("importedRows"));
+            // 非最后一片不反复清缓存
+            verify(cacheService, never()).clearDashboardCache(10L);
+
+            // 第 2 片（原始日期 2023-06-30，追加到同一 batchId=301，isFinalChunk=true）
+            Map<String, Object> chunk2 = Map.of(
+                    "fileName", "large_pos_100k.csv",
+                    "mapping", mapping,
+                    "options", Map.of(
+                            "alignDatesToRecent", true,
+                            "clearExisting", true, // 即便传 true，追加分片也必须强制禁止清库
+                            "appendBatchId", 301L,
+                            "isFinalChunk", true,
+                            "referenceMaxDate", "2023-06-30"
+                    ),
+                    "rows", List.of(Map.of(
+                            "order_no", "BIG-002", "sale_date", "2023-06-30", "product_name", "招牌牛肉面", "qty", "1", "revenue", "24.00"
+                    ))
+            );
+            Map<String, Object> r2 = service.importMappedData(chunk2);
+            assertEquals(301L, r2.get("batchId"));
+            assertEquals(1, r2.get("importedRows"));
+            assertEquals(2, storedBatch.getTotalRows());
+            assertEquals(2, storedBatch.getImportedRows());
+            // 追加分片绝不清空门店旧数据，且最后一片正常刷新看板缓存
+            verify(orderMapper, never()).delete(any());
+            verify(cacheService, org.mockito.Mockito.times(1)).clearDashboardCache(10L);
+
+            // 两片使用统一的 referenceMaxDate 平移，第 2 片最终日期为今天，第 1 片正好早 171 天
+            ArgumentCaptor<List<Object[]>> orderArgs = ArgumentCaptor.forClass(List.class);
+            verify(jdbcTemplate, org.mockito.Mockito.times(2)).batchUpdate(contains("INTO sales_order"), orderArgs.capture());
+            LocalDate chunk1FinalDate = (LocalDate) orderArgs.getAllValues().get(0).get(0)[3];
+            LocalDate chunk2FinalDate = (LocalDate) orderArgs.getAllValues().get(1).get(0)[3];
+            assertEquals(LocalDate.now(), chunk2FinalDate);
+            assertEquals(LocalDate.now().minusDays(171), chunk1FinalDate);
+        } finally {
+            UserContext.clear();
+        }
+    }
 }

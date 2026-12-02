@@ -9,14 +9,16 @@ import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.data.redis.connection.RedisConnection;
 import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 /**
- * Redis 就绪后可用性探测器。
+ * Redis 就绪后可用性探测器与降级自动复检组件。
  *
- * <p>决策 D4 + D2：监听 {@link ApplicationReadyEvent}，在应用就绪后执行单次短超时探测。
- * 开关关闭时直接标记 DISABLED 且不发起连接；探测失败仅标记 DEGRADED 并输出 WARN，
- * 绝不向上抛出，保证 Redis 不可达不影响启动。</p>
+ * <p>1. 监听 {@link ApplicationReadyEvent}，在应用就绪后执行单次短超时探测；
+ * 2. 若运行期因短暂网络抖动进入 {@code DEGRADED}，每 30 秒自动执行一次半开复检（PING），
+ *    恢复连通后立即切回 {@code AVAILABLE}，避免永久降级；
+ * 3. 开关关闭时直接标记 {@code DISABLED} 且不发起任何网络连接。</p>
  */
 @Component
 public class RedisAvailabilityProbe {
@@ -51,6 +53,21 @@ public class RedisAvailabilityProbe {
     @Order(Ordered.HIGHEST_PRECEDENCE)
     public void onApplicationReady(ApplicationReadyEvent event) {
         probe();
+    }
+
+    /**
+     * 定时半开自愈复检：仅在 Redis 已开启且当前处于降级态（DEGRADED）时每 30 秒探测一次，
+     * 避免临时网络抖动导致 Redis 永久不可用，同时在关闭或健康状态下零额外开销。
+     */
+    @Scheduled(fixedDelay = 30_000L, initialDelay = 30_000L)
+    public void autoRecoverIfDegraded() {
+        if (!properties.getRedis().isEnabled()) {
+            return;
+        }
+        if (holder.getState() == RedisAvailabilityHolder.State.DEGRADED) {
+            log.info("检测到 Redis 处于降级态，开始执行定时自愈复检...");
+            probe();
+        }
     }
 
     /**

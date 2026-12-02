@@ -56,8 +56,9 @@ function handleUnauthorized() {
 }
 
 export const api = {
-  /** 获取系统运行状态（数据源/Redis/MaaS模式） */
-  getSystemStatus: (): Promise<any> => http.get('/system/status'),
+  /** 获取系统运行状态（数据源/Redis/MaaS真实运行态，支持按需触发 Redis 复检） */
+  getSystemStatus: (reprobe = false): Promise<any> =>
+    http.get('/system/status', { params: reprobe ? { reprobe: true } : {} }),
 
   /** 认证接口：注册、登录、一键演示登录 */
   register: (payload: Record<string, any>): Promise<any> => http.post('/auth/register', payload),
@@ -102,6 +103,9 @@ export const api = {
       clearExisting: boolean
       defaultCostRatePct: number
       costMode?: 'auto' | 'total' | 'unit'
+      appendBatchId?: number
+      isFinalChunk?: boolean
+      referenceMaxDate?: string
     }
     rows: Record<string, string>[]
   }): Promise<any> => http.post('/data/import-mapped', payload, { timeout: 120000 }),

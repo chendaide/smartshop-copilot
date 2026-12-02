@@ -26,6 +26,9 @@
             <el-option label="近 7 天" :value="7" />
             <el-option label="近 14 天" :value="14" />
             <el-option label="近 30 天" :value="30" />
+            <el-option label="近 90 天" :value="90" />
+            <el-option label="近 180 天" :value="180" />
+            <el-option label="全部周期" :value="0" />
           </el-select>
         </div>
 
@@ -79,7 +82,10 @@
       <!-- 2. 近期营收与毛利双色柱状结构（Leads 风格：电光蓝 + 薰衣草紫 + 虚线均值） -->
       <div class="trio-col surface-card">
         <div class="block-header">
-          <span class="block-title">营收结构</span>
+          <div class="block-title-stack">
+            <span class="block-title">营收结构</span>
+            <span class="block-mini-sub">近 {{ Math.min(6, overview?.dailyTrend?.length || 6) }} 日毛利与成本拆解</span>
+          </div>
           <div class="mini-legend">
             <span class="lg-item"><i class="lg-dash"></i>均值</span>
             <span class="lg-item"><i class="lg-sq blue"></i>毛利</span>
@@ -91,7 +97,7 @@
 
       <!-- 3. 渠道 × 时段客流热力矩阵（Orders 风格：薰衣草紫热力方格，支持切换渠道环形图） -->
       <div class="trio-col surface-card">
-        <div class="block-header">
+        <div class="block-header heat-header-row">
           <div class="title-tabs">
             <button
               type="button"
@@ -120,24 +126,64 @@
           </div>
         </div>
 
-        <!-- 薰衣草紫热力矩阵 -->
+        <div v-if="rightChartMode === 'heatmap'" class="heat-subbar">
+          <span class="heat-subbar-label">统计口径</span>
+          <div class="metric-toggle" title="切换热力图统计口径：交易笔数按去重单号统计，销售份数按商品件数合计">
+            <button
+              type="button"
+              class="metric-btn"
+              :class="{ active: heatmapMetric === 'orderCount' }"
+              @click="heatmapMetric = 'orderCount'"
+            >
+              交易笔数
+            </button>
+            <button
+              type="button"
+              class="metric-btn"
+              :class="{ active: heatmapMetric === 'totalQuantity' }"
+              @click="heatmapMetric = 'totalQuantity'"
+            >
+              销售份数
+            </button>
+          </div>
+        </div>
+
+        <!-- 真实二维聚合「渠道 × 时段」热力矩阵（空时段如实展示 0，不估算不补假热度） -->
         <div v-if="rightChartMode === 'heatmap'" class="heatmap-wrap">
-          <div class="heatmap-grid">
-            <div v-for="row in heatmapMatrix.rows" :key="row.label" class="hm-row">
-              <div class="hm-row-label">{{ row.label }}</div>
+          <div v-if="heatmapMatrix.rows.length === 0" class="heatmap-empty">
+            暂无订单流水，导入账单后自动展示真实渠道 × 时段热力分布
+          </div>
+          <template v-else>
+            <div class="heatmap-grid">
+              <div v-for="row in heatmapMatrix.rows" :key="row.fullLabel" class="hm-row">
+                <div class="hm-row-label" :title="row.fullLabel">{{ row.label }}</div>
+                <div
+                  v-for="(cell, cIdx) in row.cells"
+                  :key="`${row.fullLabel}-${cIdx}`"
+                  class="hm-cell num-tabular"
+                  :class="cell.levelClass"
+                  :title="`${row.fullLabel} · ${heatmapMatrix.buckets[cIdx].full}｜交易 ${cell.orderCount} 笔 / 明细 ${cell.lineCount} 行 / 销量 ${cell.totalQuantity} 份`"
+                >
+                  <span>{{ formatCompactHeatVal(cell.value) }}</span>
+                </div>
+              </div>
+              <div class="hm-corner"></div>
               <div
-                v-for="(cell, cIdx) in row.cells"
-                :key="`${row.label}-${cIdx}`"
-                class="hm-cell num-tabular"
-                :class="cell.levelClass"
-                :title="`${row.label} · ${heatmapMatrix.hours[cIdx]}:00 预计订单约 ${cell.value} 单`"
+                v-for="b in heatmapMatrix.buckets"
+                :key="b.range"
+                class="hm-col-label"
+                :title="b.full"
               >
-                <span>{{ cell.value }}</span>
+                <span class="hm-col-name">{{ b.name }}</span>
+                <span class="hm-col-range num-tabular">{{ b.range }}点</span>
               </div>
             </div>
-            <div class="hm-corner"></div>
-            <div v-for="h in heatmapMatrix.hours" :key="h" class="hm-col-label num-tabular">{{ h }}</div>
-          </div>
+
+            <div v-if="heatmapMatrix.peakSummary" class="heatmap-insight num-tabular">
+              <span class="hi-dot"></span>
+              <span>{{ heatmapMatrix.peakSummary }}</span>
+            </div>
+          </template>
         </div>
 
         <!-- 渠道结构环形图 -->
@@ -145,19 +191,60 @@
       </div>
     </section>
 
-    <!-- 中排：SKU「销量 × 毛利率」四象限诊断矩阵 -->
+    <!-- 中排：菜品销量 × 毛利率四象限诊断矩阵 -->
     <section class="surface-card matrix-section">
-      <div class="block-header">
+      <div class="block-header matrix-header">
         <div>
-          <div class="block-title">菜品「销量 × 毛利率」四象限诊断矩阵</div>
-          <div class="block-subtitle">红色虚线为当前 {{ marginThreshold }}% 低毛利预警红线，点击右上角「商品成本」可实时调价刷新</div>
+          <div class="block-title">菜品销量 × 毛利率四象限诊断矩阵</div>
+          <div class="block-subtitle">
+            共 {{ totalMatrixCount }} 个在售商品 · 红色虚线为当前 {{ marginThreshold }}% 低毛利预警红线，可在页面上方「商品成本」中调整售价与成本实时测算
+          </div>
         </div>
-        <div class="mini-legend">
-          <span class="lg-item"><i class="lg-dot blue"></i>健康明星品</span>
-          <span class="lg-item"><i class="lg-dot amber"></i>滞销关注</span>
-          <span class="lg-item"><i class="lg-dot red"></i>低毛利告警</span>
+        <div class="matrix-header-right">
+          <el-input
+            v-model="matrixSearch"
+            size="small"
+            clearable
+            placeholder="搜索商品名 / SKU 定位..."
+            class="matrix-search-input"
+          />
+          <div class="mini-legend">
+            <span class="lg-item"><i class="lg-dot blue"></i>健康明星品</span>
+            <span class="lg-item"><i class="lg-dot amber"></i>滞销关注</span>
+            <span class="lg-item"><i class="lg-dot red"></i>低毛利告警</span>
+          </div>
         </div>
       </div>
+
+      <!-- 实时搜索定位结果条 -->
+      <div v-if="matrixSearchKeyword" class="matrix-search-bar">
+        <span v-if="matrixMatchedItems.length === 0" class="matrix-match-empty">
+          未在当前门店 {{ totalMatrixCount }} 个商品中找到包含「{{ matrixSearchKeyword }}」的菜品
+        </span>
+        <template v-else>
+          <span class="matrix-match-count num-tabular">
+            已高亮定位 {{ matrixMatchedItems.length }} / {{ totalMatrixCount }} 个商品（点击标签弹窗查看）：
+          </span>
+          <div class="matrix-match-chips">
+            <button
+              v-for="(item, idx) in matrixMatchedItems.slice(0, 8)"
+              :key="item.skuCode || `${item.productName}-${idx}`"
+              type="button"
+              class="matrix-match-chip num-tabular"
+              @click="focusMatrixPoint(idx)"
+            >
+              <i class="lg-dot" :class="getMatrixStatusDot(item)"></i>
+              <span class="chip-name">{{ item.productName }}</span>
+              <span v-if="item.skuCode" class="chip-sku">{{ item.skuCode }}</span>
+              <span class="chip-stat">{{ item.totalQuantity }}份 · {{ item.grossMarginPct }}%</span>
+            </button>
+            <span v-if="matrixMatchedItems.length > 8" class="matrix-more-hint">
+              等 {{ matrixMatchedItems.length }} 项
+            </span>
+          </div>
+        </template>
+      </div>
+
       <div ref="matrixChartRef" class="matrix-chart"></div>
     </section>
 
@@ -228,10 +315,29 @@
               <div class="tx-type">{{ item.alertType }}</div>
 
               <div class="tx-action">
-                <span v-if="item.status === 1" class="pill-badge pill-green">已闭环</span>
-                <button v-else type="button" class="btn-ghost btn-xs" @click="handleResolve(item.id)">
-                  标记已处理
-                </button>
+                <div class="tx-action-group">
+                  <button
+                    type="button"
+                    class="link-action action-mini"
+                    title="带入该告警上下文一键问 AI 副驾归因"
+                    @click="askAiForAlert(item)"
+                  >
+                    AI 归因
+                  </button>
+                  <button
+                    v-if="findSkuForAlert(item)"
+                    type="button"
+                    class="link-action action-mini"
+                    title="带入该商品直达 AI 营销工坊生成毛利守底促销方案"
+                    @click="goMarketingForAlert(item)"
+                  >
+                    去促销
+                  </button>
+                  <span v-if="item.status === 1" class="pill-badge pill-green">已闭环</span>
+                  <button v-else type="button" class="btn-ghost btn-xs" @click="handleResolve(item.id)">
+                    标记已处理
+                  </button>
+                </div>
               </div>
             </div>
           </div>
@@ -283,7 +389,7 @@
           <div class="spotlight-footer">
             <div class="spotlight-metric num-tabular">
               <strong>{{ overview?.kpi?.totalQuantity ?? 0 }}</strong>
-              <span>份 / {{ days }}天销量</span>
+              <span>份 / {{ days === 0 ? '全周期' : `${days}天` }}销量</span>
             </div>
             <span class="spotlight-arrow">立即对话 →</span>
           </div>
@@ -292,29 +398,66 @@
     </section>
 
     <!-- 商品售价与成本在线管理抽屉 -->
-    <el-drawer v-model="productDrawerVisible" title="门店商品售价与成本在线管理" size="640px">
+    <el-drawer v-model="productDrawerVisible" title="门店商品售价与成本在线管理" size="720px">
       <p class="drawer-tip">
-        修改任意菜品的零售价、单位成本或保质期后点击「保存」，系统将实时写入数据库并刷新毛利四象限矩阵与备货计算。
+        修改任意菜品的零售价、单位成本或保质期后点击「保存」，系统将同步重算当前门店该商品的看板营收、毛利率四象限矩阵及低毛利告警（支持实时调价测算）。
       </p>
-      <el-table :data="productList" size="small">
-        <el-table-column prop="skuCode" label="SKU" width="82" />
-        <el-table-column prop="productName" label="商品名称" min-width="110" />
-        <el-table-column label="售价(元)" width="112">
+      <div class="drawer-search-row">
+        <el-input
+          v-model="productSearch"
+          size="small"
+          clearable
+          placeholder="输入菜品名称或 SKU 编码快速筛选..."
+          style="width: 280px"
+        />
+        <span class="drawer-count num-tabular">
+          显示 {{ filteredProductList.length }} / {{ productList.length }} 个商品
+        </span>
+      </div>
+      <el-table :data="filteredProductList" size="small" max-height="calc(100vh - 200px)">
+        <el-table-column prop="skuCode" label="SKU" width="108" show-overflow-tooltip />
+        <el-table-column prop="productName" label="商品名称" min-width="140" show-overflow-tooltip />
+        <el-table-column label="售价(元)" width="128">
           <template #default="{ row }">
-            <el-input-number v-model="row.unitPrice" :min="1" :precision="2" :step="1" size="small" style="width: 92px" />
+            <el-input-number
+              v-model="row.unitPrice"
+              :min="0.5"
+              :max="99999.99"
+              :precision="2"
+              :step="1"
+              size="small"
+              controls-position="right"
+              style="width: 108px"
+            />
           </template>
         </el-table-column>
-        <el-table-column label="成本(元)" width="112">
+        <el-table-column label="成本(元)" width="128">
           <template #default="{ row }">
-            <el-input-number v-model="row.unitCost" :min="0.5" :precision="2" :step="0.5" size="small" style="width: 92px" />
+            <el-input-number
+              v-model="row.unitCost"
+              :min="0"
+              :max="99999.99"
+              :precision="2"
+              :step="0.5"
+              size="small"
+              controls-position="right"
+              style="width: 108px"
+            />
           </template>
         </el-table-column>
-        <el-table-column label="保质(天)" width="88">
+        <el-table-column label="保质(天)" width="96">
           <template #default="{ row }">
-            <el-input-number v-model="row.shelfLifeDays" :min="1" :max="30" size="small" style="width: 68px" />
+            <el-input-number
+              v-model="row.shelfLifeDays"
+              :min="1"
+              :max="365"
+              size="small"
+              controls-position="right"
+              style="width: 76px"
+            />
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="76" align="right">
+        <el-table-column label="操作" width="68" align="right">
           <template #default="{ row }">
             <button type="button" class="link-action" @click="handleSaveProduct(row)">保存</button>
           </template>
@@ -344,7 +487,10 @@ const overview = ref<any>(null)
 const alerts = ref<any[]>([])
 const productDrawerVisible = ref(false)
 const productList = ref<any[]>([])
+const productSearch = ref('')
+const matrixSearch = ref('')
 const rightChartMode = ref<'heatmap' | 'channel'>('heatmap')
+const heatmapMetric = ref<'orderCount' | 'totalQuantity'>('orderCount')
 
 const trendChartRef = ref<HTMLElement | null>(null)
 const structureChartRef = ref<HTMLElement | null>(null)
@@ -352,8 +498,41 @@ const channelChartRef = ref<HTMLElement | null>(null)
 const matrixChartRef = ref<HTMLElement | null>(null)
 
 let charts: echarts.ECharts[] = []
+let matrixChartInstance: echarts.ECharts | null = null
 
 const unresolvedAlertCount = computed(() => alerts.value.filter((a) => a.status === 0).length)
+const totalMatrixCount = computed(() => (overview.value?.skuMatrix || []).length)
+const matrixSearchKeyword = computed(() => matrixSearch.value.trim())
+
+const matchesSkuKeyword = (item: any, rawKw: string): boolean => {
+  const kw = rawKw.trim().toLowerCase()
+  if (!kw) return false
+  const name = String(item?.productName || '').toLowerCase()
+  const sku = String(item?.skuCode || '').toLowerCase()
+  const cat = String(item?.category || '').toLowerCase()
+  return name.includes(kw) || sku.includes(kw) || cat.includes(kw)
+}
+
+const matrixMatchedItems = computed(() => {
+  const kw = matrixSearchKeyword.value
+  if (!kw) return []
+  const matrix: any[] = overview.value?.skuMatrix || []
+  return matrix.filter((m) => matchesSkuKeyword(m, kw))
+})
+
+const filteredProductList = computed(() => {
+  const kw = productSearch.value.trim()
+  if (!kw) return productList.value
+  return productList.value.filter((p) => matchesSkuKeyword(p, kw))
+})
+
+const getMatrixStatusDot = (item: any) => {
+  const margin = Number(item?.grossMarginPct ?? 0)
+  const qty = Number(item?.totalQuantity ?? 0)
+  if (margin < marginThreshold.value) return 'red'
+  if (qty < 50) return 'amber'
+  return 'blue'
+}
 
 const formatNum = (val: any) => {
   if (val === undefined || val === null) return '0.00'
@@ -372,50 +551,136 @@ const severityLabel = (sev: string) => {
   return '常规提示'
 }
 
-// 基于真实渠道占比与分时段客流构建「渠道 × 时段」热力矩阵（复刻参考图 Orders 视觉）
+// 基于后端真实「渠道 × 销售小时」二维交叉聚合结果构建热力矩阵（零估算，空时段如实显示 0）
+const HEATMAP_BUCKETS = [
+  { name: '早市', range: '0-10', full: '早市 00:00-10:59', min: 0, max: 10 },
+  { name: '午市', range: '11-13', full: '午高峰 11:00-13:59', min: 11, max: 13 },
+  { name: '下午', range: '14-16', full: '下午 14:00-16:59', min: 14, max: 16 },
+  { name: '晚市', range: '17-19', full: '晚高峰 17:00-19:59', min: 17, max: 19 },
+  { name: '晚间', range: '20-21', full: '晚间 20:00-21:59', min: 20, max: 21 },
+  { name: '夜宵', range: '22-23', full: '夜宵 22:00-23:59', min: 22, max: 23 }
+]
+
+const formatCompactHeatVal = (val: number) => {
+  if (val >= 10000) return `${(val / 10000).toFixed(1)}w`
+  return String(val)
+}
+
 const heatmapMatrix = computed(() => {
-  const hours = ['09', '11', '13', '17', '19', '21']
-  const chList = overview.value?.channelStats || []
-  const hourly = overview.value?.hourlyStats || []
+  const chList: any[] = overview.value?.channelStats || []
+  const rawGrid: any[] = overview.value?.channelHourlyStats || []
+  if (!chList.length || !rawGrid.length) {
+    return { buckets: HEATMAP_BUCKETS, rows: [] as any[], peakSummary: '' }
+  }
 
-  const defaultChannels = [
-    { channel: '堂食', revenue: 45 },
-    { channel: '美团外卖', revenue: 30 },
-    { channel: '饿了么', revenue: 15 },
-    { channel: '小程序', revenue: 10 }
-  ]
-  const channels = chList.length ? chList.slice(0, 4) : defaultChannels
-  const totalChRev = channels.reduce((s: number, c: any) => s + Number(c.revenue || 0), 0) || 1
+  // 取窗口内营收排名前 4 的真实渠道
+  const topChannels = chList.slice(0, 4).map((c: any) => String(c.channel))
+  const metricKey = heatmapMetric.value
 
-  const hourWeights = hours.map((h) => {
-    const hNum = Number(h)
-    const matched = hourly.filter((x: any) => Math.abs(Number(x.saleHour) - hNum) <= 1)
-    const sum = matched.reduce((s: number, x: any) => s + Number(x.orderCount || 0), 0)
-    return sum || (hNum === 11 || hNum === 19 ? 42 : hNum === 13 || hNum === 17 ? 26 : 12)
+  // 汇总每个 (channel, bucketIdx) 的真实去重交易笔数、明细行数、销售份数
+  const cellMap = new Map<string, { orderCount: number; lineCount: number; totalQuantity: number }>()
+  for (const rec of rawGrid) {
+    const ch = String(rec.channel || '')
+    if (!topChannels.includes(ch)) continue
+    const h = Number(rec.saleHour)
+    const bIdx = HEATMAP_BUCKETS.findIndex((b) => h >= b.min && h <= b.max)
+    if (bIdx < 0) continue
+    const key = `${ch}__${bIdx}`
+    const prev = cellMap.get(key) || { orderCount: 0, lineCount: 0, totalQuantity: 0 }
+    prev.orderCount += Number(rec.orderCount || 0)
+    prev.lineCount += Number(rec.lineCount || 0)
+    prev.totalQuantity += Number(rec.totalQuantity || 0)
+    cellMap.set(key, prev)
+  }
+
+  let totalSum = 0
+  let peakChannel = ''
+  let peakBucketIdx = -1
+  let peakVal = 0
+
+  const rawRows = topChannels.map((ch) => {
+    const cells = HEATMAP_BUCKETS.map((_, bIdx) => {
+      const stat = cellMap.get(`${ch}__${bIdx}`) || { orderCount: 0, lineCount: 0, totalQuantity: 0 }
+      const value = metricKey === 'totalQuantity' ? stat.totalQuantity : stat.orderCount
+      totalSum += value
+      if (value > peakVal) {
+        peakVal = value
+        peakChannel = ch
+        peakBucketIdx = bIdx
+      }
+      return { ...stat, value }
+    })
+    return {
+      fullLabel: ch,
+      label: ch.length > 4 ? ch.slice(0, 4) : ch,
+      cells
+    }
   })
 
-  const rawRows = channels.map((c: any) => {
-    const share = Number(c.revenue || 0) / totalChRev
-    const vals = hourWeights.map((w) => Math.max(1, Math.round(w * share)))
-    return { label: String(c.channel).slice(0, 4), vals }
-  })
-
-  const maxVal = Math.max(...rawRows.flatMap((r) => r.vals), 1)
+  const maxVal = Math.max(...rawRows.flatMap((r) => r.cells.map((c) => c.value)), 0)
   const rows = rawRows.map((r) => ({
+    fullLabel: r.fullLabel,
     label: r.label,
-    cells: r.vals.map((v) => {
-      const ratio = v / maxVal
-      let levelClass = 'lv1'
-      if (ratio >= 0.8) levelClass = 'lv5'
-      else if (ratio >= 0.6) levelClass = 'lv4'
-      else if (ratio >= 0.4) levelClass = 'lv3'
-      else if (ratio >= 0.2) levelClass = 'lv2'
-      return { value: v, levelClass }
+    cells: r.cells.map((c) => {
+      let levelClass = 'lv0'
+      if (c.value > 0 && maxVal > 0) {
+        const ratio = c.value / maxVal
+        if (ratio >= 0.8) levelClass = 'lv5'
+        else if (ratio >= 0.6) levelClass = 'lv4'
+        else if (ratio >= 0.4) levelClass = 'lv3'
+        else if (ratio >= 0.2) levelClass = 'lv2'
+        else levelClass = 'lv1'
+      }
+      return { ...c, levelClass }
     })
   }))
 
-  return { hours, rows }
+  let peakSummary = ''
+  if (peakVal > 0 && peakBucketIdx >= 0 && totalSum > 0) {
+    const bucket = HEATMAP_BUCKETS[peakBucketIdx]
+    const sharePct = ((peakVal / totalSum) * 100).toFixed(1)
+    const unit = metricKey === 'totalQuantity' ? '份' : '笔'
+    peakSummary = `高峰时段：${peakChannel} · ${bucket.name} (${bucket.range}点) ${peakVal.toLocaleString()} ${unit}，占 ${sharePct}%`
+  }
+
+  return { buckets: HEATMAP_BUCKETS, rows, peakSummary }
 })
+
+// 告警联动 1：匹配告警目标商品的真实 SKU 编码（用于精准带参跳转营销工坊）
+const findSkuForAlert = (alert: any): string => {
+  if (!alert?.targetName) return ''
+  const isSkuAlert = alert.alertType === '低毛利预警' || alert.alertType === '滞销预警'
+  if (!isSkuAlert) return ''
+  const matrix: any[] = overview.value?.skuMatrix || []
+  const matched = matrix.find((m: any) => m.productName === alert.targetName)
+  return matched?.skuCode ? String(matched.skuCode) : ''
+}
+
+// 告警联动 2：一键带着告警业务上下文直达 AI 副驾分析
+const askAiForAlert = (alert: any) => {
+  const target = alert?.targetName || '门店整体经营'
+  let q = `请分析「${target}」近 7 天的销量、营收与毛利率表现并给出整改建议`
+  if (alert?.alertType === '低毛利预警') {
+    q = `分析「${target}」近7天各渠道的销量、客单价与毛利率偏低原因`
+  } else if (alert?.alertType === '滞销预警') {
+    q = `查询「${target}」近14天按日销量趋势，分析近期滞销原因`
+  } else if (alert?.alertType === '营收下滑') {
+    q = '对比近14天每天营收、订单数和各渠道营收变化，定位近期下滑原因'
+  } else if (alert?.alertType === '渠道结构洞察') {
+    q = '统计各销售渠道的订单数、营收占比、客单价与毛利率对比'
+  }
+  router.push({ path: '/ai-analyst', query: { q } })
+}
+
+// 告警联动 3：一键带着目标商品 SKU 与营销目标直达 AI 营销工坊
+const goMarketingForAlert = (alert: any) => {
+  const skuCode = findSkuForAlert(alert)
+  const goal = alert?.alertType === '滞销预警' ? '清滞销' : '提复购'
+  router.push({
+    path: '/marketing',
+    query: skuCode ? { skuCode, goal } : { goal }
+  })
+}
 
 const switchRightChart = async (mode: 'heatmap' | 'channel') => {
   rightChartMode.value = mode
@@ -472,6 +737,9 @@ const renderCharts = () => {
   // 1. 左图：极简双折线营收与毛利趋势（复刻 Sales 折线）
   if (trendChartRef.value) {
     const c = echarts.init(trendChartRef.value)
+    const spanCrossYear =
+      daily.length > 1 &&
+      String(daily[0].saleDate || '').slice(0, 4) !== String(daily[daily.length - 1].saleDate || '').slice(0, 4)
     c.setOption({
       tooltip: {
         trigger: 'axis',
@@ -479,14 +747,17 @@ const renderCharts = () => {
         borderWidth: 0,
         textStyle: { color: '#fff', fontSize: 12 }
       },
-      grid: { left: 8, right: 8, top: 14, bottom: 22, containLabel: false },
+      // 留足左右内边距，防止首尾日期刻度（如 12-02）被画布边缘裁切为 2-02
+      grid: { left: 22, right: 20, top: 14, bottom: 22, containLabel: false },
       xAxis: {
         type: 'category',
         boundaryGap: false,
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: '#94A3B8', fontSize: 11, interval: 'auto' },
-        data: daily.map((d: any) => String(d.saleDate).slice(5))
+        axisLabel: { color: '#94A3B8', fontSize: 11, interval: 'auto', hideOverlap: true },
+        data: daily.map((d: any) =>
+          spanCrossYear ? String(d.saleDate).slice(2) : String(d.saleDate).slice(5)
+        )
       },
       yAxis: {
         type: 'value',
@@ -539,7 +810,18 @@ const renderCharts = () => {
         axisPointer: { type: 'none' },
         backgroundColor: '#0B0D12',
         borderWidth: 0,
-        textStyle: { color: '#fff', fontSize: 12 }
+        textStyle: { color: '#fff', fontSize: 12 },
+        formatter: (params: any) => {
+          const arr = Array.isArray(params) ? params : [params]
+          const idx = arr[0]?.dataIndex ?? 0
+          const row = slice[idx]
+          if (!row) return ''
+          const rev = Number(row.revenue || 0)
+          const prof = Number(row.profit || 0)
+          const cost = Math.max(0, rev - prof)
+          const margin = rev > 0 ? ((prof / rev) * 100).toFixed(1) : '0.0'
+          return `${row.saleDate}<br/>总营收：¥${rev.toFixed(2)}<br/>毛利：¥${prof.toFixed(2)} (${margin}%)<br/>成本：¥${cost.toFixed(2)}<br/>近${slice.length}日均营收：¥${avgRev}`
+        }
       },
       grid: { left: 38, right: 10, top: 18, bottom: 24 },
       xAxis: {
@@ -601,135 +883,234 @@ const renderCharts = () => {
     renderChannelChart()
   }
 
-  // 4. 中排：SKU 销量 × 毛利率四象限散点矩阵（智能防重叠 + 支持滚轮缩放）
-  if (matrixChartRef.value) {
-    const c = echarts.init(matrixChartRef.value)
-    const matrix = overview.value.skuMatrix || []
-    const isDense = matrix.length > 16
+  // 4. 中排：菜品销量 × 毛利率四象限散点矩阵
+  renderMatrixChart()
+}
 
-    // 多 SKU 场景下仅常驻标注最具代表性的畅销 Top3 与关注/低毛利 Top3，其余悬停查看，彻底杜绝文字糊成一团
-    const highlightNames = new Set<string>()
-    if (isDense) {
-      ;[...matrix]
-        .sort((a: any, b: any) => Number(b.totalQuantity) - Number(a.totalQuantity))
-        .slice(0, 3)
-        .forEach((m: any) => highlightNames.add(m.productName))
-      ;[...matrix]
-        .sort((a: any, b: any) => Number(a.grossMarginPct) - Number(b.grossMarginPct))
-        .slice(0, 3)
-        .forEach((m: any) => highlightNames.add(m.productName))
+/**
+ * 独立渲染四象限散点矩阵，支持搜索词实时聚光高亮（仅重绘矩阵图，不影响上方三图）。
+ */
+const renderMatrixChart = () => {
+  if (!matrixChartRef.value || !overview.value) return
+  if (matrixChartInstance) {
+    matrixChartInstance.dispose()
+    matrixChartInstance = null
+  }
+
+  const c = echarts.init(matrixChartRef.value)
+  matrixChartInstance = c
+  const matrix: any[] = overview.value.skuMatrix || []
+  const isDense = matrix.length > 16
+  const kw = matrixSearchKeyword.value
+  const hasSearch = Boolean(kw)
+
+  // 无搜索词时，多 SKU 场景下仅常驻标注最具代表性的畅销 Top3 与低毛利 Top3，防文字糊成一团
+  const highlightNames = new Set<string>()
+  if (isDense && !hasSearch) {
+    ;[...matrix]
+      .sort((a: any, b: any) => Number(b.totalQuantity) - Number(a.totalQuantity))
+      .slice(0, 3)
+      .forEach((m: any) => highlightNames.add(m.productName))
+    ;[...matrix]
+      .sort((a: any, b: any) => Number(a.grossMarginPct) - Number(b.grossMarginPct))
+      .slice(0, 3)
+      .forEach((m: any) => highlightNames.add(m.productName))
+  }
+
+  const trimLabel = (txt: string) => (txt && txt.length > 14 ? txt.slice(0, 14) + '…' : txt)
+  const escapeHtml = (val: unknown) =>
+    String(val ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;')
+      .replace(/'/g, '&#39;')
+
+  const toPoint = (m: any, matched: boolean) => {
+    const margin = Number(m.grossMarginPct)
+    const qty = Number(m.totalQuantity)
+    const color = margin < marginThreshold.value ? '#EF4444' : qty < 50 ? '#F59E0B' : '#2563EB'
+    return {
+      name: m.productName,
+      skuCode: m.skuCode || '',
+      category: m.category || '',
+      revenue: m.revenue,
+      value: [qty, margin],
+      itemStyle: hasSearch
+        ? matched
+          ? {
+              color,
+              opacity: 1,
+              borderColor: '#0F172A',
+              borderWidth: 2.5,
+              shadowBlur: 16,
+              shadowColor: 'rgba(37, 99, 235, 0.45)'
+            }
+          : {
+              color,
+              opacity: 0.14,
+              borderColor: 'transparent',
+              borderWidth: 0
+            }
+        : {
+            color,
+            opacity: isDense ? 0.8 : 0.92,
+            borderColor: '#FFFFFF',
+            borderWidth: 1.5,
+            shadowBlur: 8,
+            shadowColor: 'rgba(37, 99, 235, 0.16)'
+          }
     }
+  }
 
-    const trimLabel = (txt: string) => (txt && txt.length > 12 ? txt.slice(0, 12) + '…' : txt)
-    const escapeHtml = (val: unknown) =>
-      String(val ?? '')
-        .replace(/&/g, '&amp;')
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;')
-        .replace(/"/g, '&quot;')
-        .replace(/'/g, '&#39;')
+  const markLineConfig = {
+    silent: true,
+    symbol: 'none',
+    lineStyle: { color: '#EF4444', type: 'dashed', width: 1.5 },
+    label: {
+      formatter: `${marginThreshold.value}% 低毛利红线`,
+      color: '#DC2626',
+      fontSize: 11,
+      position: 'insideEndTop'
+    },
+    data: [{ yAxis: marginThreshold.value }]
+  }
 
-    c.setOption({
-      tooltip: {
-        backgroundColor: '#0B0D12',
-        borderWidth: 0,
-        textStyle: { color: '#fff', fontSize: 12 },
-        formatter: (p: any) => {
-          const d = p.data
-          return `<strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.category)})<br/>销量：${escapeHtml(d.value[0])} 份<br/>毛利率：${escapeHtml(d.value[1])}%<br/>营收：¥${escapeHtml(d.revenue)}`
-        }
-      },
-      dataZoom: isDense
-        ? [
-            { type: 'inside', xAxisIndex: 0, filterMode: 'none' },
-            { type: 'inside', yAxisIndex: 0, filterMode: 'none' }
-          ]
-        : [],
-      grid: { left: 48, right: 28, top: 28, bottom: 38 },
-      xAxis: {
-        type: 'value',
-        name: '销量 (份)',
-        nameLocation: 'middle',
-        nameGap: 24,
-        nameTextStyle: { color: '#94A3B8', fontSize: 12 },
-        axisLine: { lineStyle: { color: '#EEF0F5' } },
-        axisLabel: { color: '#94A3B8', fontSize: 11 },
-        splitLine: { lineStyle: { color: '#F4F6FA' } }
-      },
-      yAxis: {
-        type: 'value',
-        name: '毛利率 (%)',
-        nameTextStyle: { color: '#94A3B8', fontSize: 12 },
-        axisLine: { show: false },
-        axisLabel: { color: '#94A3B8', fontSize: 11 },
-        splitLine: { lineStyle: { color: '#F4F6FA' } }
-      },
-      series: [
-        {
-          type: 'scatter',
-          symbolSize: (val: any) => {
-            const base = isDense ? Math.sqrt(val[0]) * 1.35 : Math.sqrt(val[0]) * 1.85
-            return Math.max(isDense ? 10 : 14, Math.min(isDense ? 24 : 34, base))
-          },
-          labelLayout: { hideOverlap: true },
-          label: {
-            show: true,
-            position: 'top',
-            formatter: (p: any) => {
-              if (isDense && !highlightNames.has(p.data.name)) return ''
-              return trimLabel(p.data.name)
-            },
-            fontSize: 11,
-            color: '#334155',
-            distance: 6
-          },
-          emphasis: {
-            focus: 'self',
-            scale: 1.3,
-            label: {
-              show: true,
-              formatter: (p: any) => p.data.name,
-              fontWeight: 700,
-              color: '#0B1020'
-            }
-          },
-          markLine: {
-            silent: true,
-            symbol: 'none',
-            lineStyle: { color: '#EF4444', type: 'dashed', width: 1.5 },
-            label: {
-              formatter: `${marginThreshold.value}% 低毛利红线`,
-              color: '#DC2626',
-              fontSize: 11,
-              position: 'insideEndTop'
-            },
-            data: [{ yAxis: marginThreshold.value }]
-          },
-          data: matrix.map((m: any) => {
-            const margin = Number(m.grossMarginPct)
-            const qty = Number(m.totalQuantity)
-            const color = margin < marginThreshold.value ? '#EF4444' : qty < 50 ? '#F59E0B' : '#2563EB'
-            return {
-              name: m.productName,
-              category: m.category,
-              revenue: m.revenue,
-              value: [qty, margin],
-              itemStyle: {
-                color,
-                opacity: isDense ? 0.8 : 0.92,
-                borderColor: '#FFFFFF',
-                borderWidth: 1.5,
-                shadowBlur: 8,
-                shadowColor: 'rgba(37, 99, 235, 0.16)'
-              }
-            }
-          })
-        }
-      ]
+  const seriesList: any[] = []
+  if (hasSearch) {
+    const bgData = matrix.filter((m) => !matchesSkuKeyword(m, kw)).map((m) => toPoint(m, false))
+    const fgData = matrix.filter((m) => matchesSkuKeyword(m, kw)).map((m) => toPoint(m, true))
+
+    seriesList.push({
+      name: '其他商品',
+      type: 'scatter',
+      z: 2,
+      symbolSize: (val: any) => Math.max(8, Math.min(20, Math.sqrt(val[0]) * 1.15)),
+      label: { show: false },
+      markLine: markLineConfig,
+      data: bgData
     })
-    charts.push(c)
+    seriesList.push({
+      name: '搜索命中',
+      type: 'scatter',
+      z: 10,
+      symbolSize: (val: any) => {
+        const base = Math.sqrt(val[0]) * 1.5 + 6
+        return Math.max(16, Math.min(30, base))
+      },
+      labelLayout: { hideOverlap: true },
+      label: {
+        show: true,
+        position: 'top',
+        formatter: (p: any) => {
+          const sku = p.data.skuCode ? ` (${p.data.skuCode})` : ''
+          return `${trimLabel(p.data.name)}${sku}`
+        },
+        fontSize: 11.5,
+        fontWeight: 700,
+        color: '#0F172A',
+        backgroundColor: 'rgba(255, 255, 255, 0.88)',
+        padding: [2, 5],
+        borderRadius: 4,
+        distance: 7
+      },
+      emphasis: {
+        scale: 1.35
+      },
+      data: fgData
+    })
+  } else {
+    seriesList.push({
+      name: '全部商品',
+      type: 'scatter',
+      symbolSize: (val: any) => {
+        const base = isDense ? Math.sqrt(val[0]) * 1.35 : Math.sqrt(val[0]) * 1.85
+        return Math.max(isDense ? 10 : 14, Math.min(isDense ? 24 : 34, base))
+      },
+      labelLayout: { hideOverlap: true },
+      label: {
+        show: true,
+        position: 'top',
+        formatter: (p: any) => {
+          if (isDense && !highlightNames.has(p.data.name)) return ''
+          return trimLabel(p.data.name)
+        },
+        fontSize: 11,
+        color: '#334155',
+        distance: 6
+      },
+      emphasis: {
+        focus: 'self',
+        scale: 1.3,
+        label: {
+          show: true,
+          formatter: (p: any) => (p.data.skuCode ? `${p.data.name} (${p.data.skuCode})` : p.data.name),
+          fontWeight: 700,
+          color: '#0B1020'
+        }
+      },
+      markLine: markLineConfig,
+      data: matrix.map((m) => toPoint(m, false))
+    })
+  }
+
+  c.setOption({
+    tooltip: {
+      backgroundColor: '#0B0D12',
+      borderWidth: 0,
+      textStyle: { color: '#fff', fontSize: 12 },
+      formatter: (p: any) => {
+        const d = p.data
+        const skuTag = d.skuCode ? ` · ${escapeHtml(d.skuCode)}` : ''
+        return `<strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.category)}${skuTag})<br/>销量：${escapeHtml(d.value[0])} 份<br/>毛利率：${escapeHtml(d.value[1])}%<br/>营收：¥${escapeHtml(d.revenue)}`
+      }
+    },
+    dataZoom: isDense
+      ? [
+          { type: 'inside', xAxisIndex: 0, filterMode: 'none' },
+          { type: 'inside', yAxisIndex: 0, filterMode: 'none' }
+        ]
+      : [],
+    grid: { left: 48, right: 28, top: 28, bottom: 38 },
+    xAxis: {
+      type: 'value',
+      name: '销量 (份)',
+      nameLocation: 'middle',
+      nameGap: 24,
+      nameTextStyle: { color: '#94A3B8', fontSize: 12 },
+      axisLine: { lineStyle: { color: '#EEF0F5' } },
+      axisLabel: { color: '#94A3B8', fontSize: 11 },
+      splitLine: { lineStyle: { color: '#F4F6FA' } }
+    },
+    yAxis: {
+      type: 'value',
+      name: '毛利率 (%)',
+      nameTextStyle: { color: '#94A3B8', fontSize: 12 },
+      axisLine: { show: false },
+      axisLabel: { color: '#94A3B8', fontSize: 11 },
+      splitLine: { lineStyle: { color: '#F4F6FA' } }
+    },
+    series: seriesList
+  })
+
+  // 若搜索恰好唯一命中 1 个商品，自动在矩阵中弹出该商品的详情浮窗
+  if (hasSearch && matrixMatchedItems.value.length === 1) {
+    nextTick(() => focusMatrixPoint(0))
   }
 }
+
+const focusMatrixPoint = (matchedIndex: number) => {
+  if (!matrixChartInstance) return
+  matrixChartInstance.dispatchAction({
+    type: 'showTip',
+    seriesIndex: matrixSearchKeyword.value ? 1 : 0,
+    dataIndex: matchedIndex
+  })
+}
+
+watch(matrixSearch, () => {
+  renderMatrixChart()
+})
 
 const loadOverview = async (forceRefresh = false) => {
   loading.value = true
@@ -809,7 +1190,8 @@ const handleExportReport = async () => {
     const a = document.createElement('a')
     const storeTag = currentStore.value?.storeName || '门店'
     a.href = url
-    a.download = `智店副驾_${storeTag}_经营诊断报告_${days.value}天.md`
+    const periodTag = days.value === 0 ? '全周期' : `${days.value}天`
+    a.download = `智店副驾_${storeTag}_经营诊断报告_${periodTag}.md`
     a.click()
     URL.revokeObjectURL(url)
     ElMessage.success('诊断周报已导出下载')
@@ -839,7 +1221,10 @@ watch(
   }
 )
 
-const handleResize = () => charts.forEach((c) => c.resize())
+const handleResize = () => {
+  charts.forEach((c) => c.resize())
+  matrixChartInstance?.resize()
+}
 
 onMounted(() => {
   loadOverview(false)
@@ -850,6 +1235,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener('resize', handleResize)
   charts.forEach((c) => c.dispose())
+  matrixChartInstance?.dispose()
+  matrixChartInstance = null
 })
 </script>
 
@@ -946,7 +1333,20 @@ onBeforeUnmount(() => {
 }
 
 .compact-select {
-  width: 102px;
+  width: 112px;
+}
+
+.block-title-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.block-mini-sub {
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
 }
 
 /* 三联核心可视化区 */
@@ -1036,6 +1436,11 @@ onBeforeUnmount(() => {
 .lg-dot.red { background: #ef4444; }
 
 /* 右列热力/渠道切换与热力矩阵 */
+.heat-header-row {
+  margin-bottom: 10px;
+  gap: 8px;
+}
+
 .title-tabs {
   display: inline-flex;
   align-items: center;
@@ -1043,6 +1448,7 @@ onBeforeUnmount(() => {
   background: var(--bg-subtle);
   padding: 3px;
   border-radius: 9px;
+  flex-shrink: 0;
 }
 
 .tab-pill {
@@ -1050,10 +1456,11 @@ onBeforeUnmount(() => {
   background: transparent;
   padding: 4px 10px;
   border-radius: 7px;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 600;
   color: var(--ink-secondary);
   cursor: pointer;
+  white-space: nowrap;
   transition: background-color 0.16s ease, color 0.16s ease;
 }
 
@@ -1063,12 +1470,58 @@ onBeforeUnmount(() => {
   box-shadow: 0 2px 8px rgba(31, 52, 120, 0.1), inset 0 1px 0 #ffffff;
 }
 
+.heat-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.heat-subbar-label {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.metric-toggle {
+  display: inline-flex;
+  align-items: center;
+  background: var(--bg-subtle);
+  padding: 2px;
+  border-radius: 8px;
+  gap: 2px;
+  flex-shrink: 0;
+}
+
+.metric-btn {
+  border: none;
+  background: transparent;
+  padding: 3px 9px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+
+.metric-btn.active {
+  background: var(--glass-bg-strong);
+  color: var(--ink-primary);
+  font-weight: 700;
+  box-shadow: 0 1px 4px rgba(31, 52, 120, 0.08);
+}
+
 .heat-legend {
   display: inline-flex;
   align-items: center;
   gap: 4px;
   font-size: 11px;
   color: var(--ink-muted);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .hl-box {
@@ -1086,14 +1539,26 @@ onBeforeUnmount(() => {
 .heatmap-wrap {
   flex: 1;
   display: flex;
-  align-items: center;
+  flex-direction: column;
+  justify-content: center;
+  gap: 14px;
+}
+
+.heatmap-empty {
+  width: 100%;
+  padding: 40px 12px;
+  text-align: center;
+  font-size: 12.5px;
+  color: var(--ink-muted);
+  background: var(--bg-subtle);
+  border-radius: 12px;
 }
 
 .heatmap-grid {
   width: 100%;
   display: grid;
-  grid-template-columns: 54px repeat(6, minmax(0, 1fr));
-  gap: 6px;
+  grid-template-columns: 46px repeat(6, minmax(0, 1fr));
+  gap: 6px 5px;
   align-items: center;
 }
 
@@ -1104,7 +1569,7 @@ onBeforeUnmount(() => {
 .hm-row-label {
   font-size: 12px;
   color: var(--ink-secondary);
-  font-weight: 500;
+  font-weight: 600;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1112,7 +1577,7 @@ onBeforeUnmount(() => {
 
 .hm-cell {
   height: 36px;
-  border-radius: 6px;
+  border-radius: 7px;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1124,8 +1589,9 @@ onBeforeUnmount(() => {
   transition: border-color 0.16s ease, color 0.16s ease, background-color 0.16s ease;
 }
 
-.hm-cell.lv1 { background: rgba(245, 243, 255, 0.75); }
-.hm-cell.lv2 { background: rgba(235, 229, 255, 0.85); color: #7c3aed; }
+.hm-cell.lv0 { background: rgba(241, 245, 249, 0.72); color: #94a3b8; font-weight: 500; }
+.hm-cell.lv1 { background: rgba(245, 243, 255, 0.8); color: #8b5cf6; }
+.hm-cell.lv2 { background: rgba(235, 229, 255, 0.88); color: #7c3aed; }
 .hm-cell.lv3 { background: #ddd6fe; color: #5b21b6; }
 .hm-cell.lv4 { background: #c4b5fd; color: #4c1d95; }
 .hm-cell.lv5 { background: #a78bfa; color: #ffffff; }
@@ -1137,15 +1603,152 @@ onBeforeUnmount(() => {
 }
 
 .hm-col-label {
-  text-align: center;
-  font-size: 11px;
-  color: var(--ink-muted);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 1px;
   padding-top: 2px;
+  line-height: 1.25;
+}
+
+.hm-col-name {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.hm-col-range {
+  font-size: 9.5px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  letter-spacing: -0.02em;
+}
+
+.heatmap-insight {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: rgba(237, 233, 254, 0.45);
+  border: 1px solid rgba(139, 92, 246, 0.16);
+  font-size: 11.5px;
+  color: #4c1d95;
+  font-weight: 500;
+}
+
+.hi-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #7c3aed;
+  flex-shrink: 0;
 }
 
 /* 四象限矩阵 */
 .matrix-section {
   padding: 22px 24px 16px;
+}
+
+.matrix-header {
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+
+.matrix-header-right {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.matrix-search-input {
+  width: 220px;
+}
+
+.matrix-search-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 9px 12px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  background: rgba(239, 246, 255, 0.65);
+  border: 1px solid rgba(37, 99, 235, 0.16);
+  font-size: 12px;
+}
+
+.matrix-match-count {
+  color: #1e3a8a;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.matrix-match-empty {
+  color: #b45309;
+  font-weight: 500;
+}
+
+.matrix-match-chips {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.matrix-match-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(37, 99, 235, 0.22);
+  background: rgba(255, 255, 255, 0.9);
+  font-size: 11.5px;
+  color: var(--ink-primary);
+  cursor: pointer;
+  transition: border-color 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.matrix-match-chip:hover {
+  border-color: #2563eb;
+  transform: translateY(-1px);
+  box-shadow: 0 3px 8px rgba(37, 99, 235, 0.14);
+}
+
+.chip-name {
+  font-weight: 600;
+}
+
+.chip-sku {
+  color: var(--ink-muted);
+  font-size: 10.5px;
+}
+
+.chip-stat {
+  color: var(--brand-blue);
+  font-weight: 600;
+}
+
+.matrix-more-hint {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.drawer-search-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.drawer-count {
+  font-size: 12px;
+  color: var(--ink-muted);
 }
 
 .matrix-chart {
@@ -1207,7 +1810,7 @@ onBeforeUnmount(() => {
 
 .tx-head {
   display: grid;
-  grid-template-columns: 2.3fr 0.85fr 0.9fr 0.85fr;
+  grid-template-columns: 2.25fr 0.72fr 0.78fr 1.25fr;
   gap: 12px;
   padding: 0 8px 12px;
   border-bottom: 1px solid var(--border-hairline);
@@ -1222,7 +1825,7 @@ onBeforeUnmount(() => {
 
 .tx-row {
   display: grid;
-  grid-template-columns: 2.3fr 0.85fr 0.9fr 0.85fr;
+  grid-template-columns: 2.25fr 0.72fr 0.78fr 1.25fr;
   gap: 12px;
   align-items: center;
   padding: 16px 8px;
@@ -1308,6 +1911,19 @@ onBeforeUnmount(() => {
 
 .tx-action {
   text-align: right;
+}
+
+.tx-action-group {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.action-mini {
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .btn-xs {

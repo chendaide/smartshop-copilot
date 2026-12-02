@@ -59,11 +59,11 @@
         <div
           class="cloud-widget"
           @click="refreshStatus(true)"
-          title="实时检测华为云三大底座接入状态：数据库(本地MySQL/华为云RDS)、缓存(直查/华为云Redis)、大模型(本地语义引擎/华为云MaaS)，点击刷新"
+          :title="cloudWidgetTooltip"
         >
           <div class="cloud-head">
             <span class="cloud-label">华为云底座</span>
-            <span class="cloud-refresh">刷新</span>
+            <span class="cloud-refresh">复检</span>
           </div>
           <div class="cloud-metric num-tabular">
             <strong>{{ onlineNodes }} / 3</strong>
@@ -78,13 +78,25 @@
               {{ status.datasourceMode === 'RDS' ? 'RDS' : 'MySQL' }}
             </span>
             <span class="dot-item">
-              <i class="status-dot" :class="status.redisState === 'AVAILABLE' ? 'dot-green' : 'dot-amber'"></i>
-              {{ status.redisState === 'AVAILABLE' ? 'Redis' : '直查' }}
+              <i
+                class="status-dot"
+                :class="
+                  status.redisState === 'AVAILABLE'
+                    ? 'dot-green'
+                    : status.redisState === 'DEGRADED'
+                      ? 'dot-red'
+                      : 'dot-amber'
+                "
+              ></i>
+              {{ status.redisState === 'AVAILABLE' ? 'Redis' : status.redisState === 'DEGRADED' ? 'Redis降级' : '直查' }}
             </span>
             <span class="dot-item">
-              <i class="status-dot" :class="status.maasMode === 'REAL' ? 'dot-green' : 'dot-lavender'"></i>
-              {{ status.maasMode === 'REAL' ? 'MaaS' : '语义引擎' }}
+              <i class="status-dot" :class="maasDotClass"></i>
+              {{ maasDotLabel }}
             </span>
+          </div>
+          <div v-if="effectiveMaasRuntimeState === 'DEGRADED'" class="cloud-warn" :title="status.maasLastError">
+            MaaS 最近调用降级：{{ status.maasLastError || '请核对区域地址与 Key' }}
           </div>
         </div>
 
@@ -369,13 +381,72 @@ const status = ref<any>({
   datasourceMode: 'LOCAL',
   redisState: 'DISABLED',
   maasMode: 'MOCK',
-  maasModel: 'DeepSeek-V3'
+  maasRuntimeState: 'MOCK',
+  maasModel: 'DeepSeek-V3',
+  maasEndpoint: '',
+  maasLastError: null,
+  maasLastCallAt: null,
+  maasSuccessCount: 0,
+  maasFailureCount: 0
+})
+
+const effectiveMaasRuntimeState = computed(() => {
+  if (status.value.maasRuntimeState) return status.value.maasRuntimeState
+  return status.value.maasMode === 'REAL' ? 'READY' : 'MOCK'
+})
+
+const maasDotClass = computed(() => {
+  switch (effectiveMaasRuntimeState.value) {
+    case 'HEALTHY':
+      return 'dot-green'
+    case 'READY':
+      return 'dot-blue'
+    case 'DEGRADED':
+      return 'dot-red'
+    default:
+      return 'dot-lavender'
+  }
+})
+
+const maasDotLabel = computed(() => {
+  switch (effectiveMaasRuntimeState.value) {
+    case 'HEALTHY':
+      return 'MaaS'
+    case 'READY':
+      return 'MaaS待调'
+    case 'DEGRADED':
+      return 'MaaS降级'
+    default:
+      return '语义引擎'
+  }
+})
+
+const cloudWidgetTooltip = computed(() => {
+  const parts = [
+    `数据库：${status.value.datasourceMode || 'LOCAL'}`,
+    `Redis：${status.value.redisState || 'DISABLED'}`,
+    `MaaS：${effectiveMaasRuntimeState.value}（模型 ${status.value.maasModel || '-'}）`
+  ]
+  if (status.value.maasEndpoint) {
+    parts.push(`接入点：${status.value.maasEndpoint}`)
+  }
+  if (status.value.maasLastCallAt) {
+    parts.push(
+      `最近调用：${status.value.maasLastCallAt}（成功 ${status.value.maasSuccessCount ?? 0} / 降级 ${status.value.maasFailureCount ?? 0}）`
+    )
+  }
+  if (status.value.maasLastError) {
+    parts.push(`最近异常：${status.value.maasLastError}`)
+  }
+  parts.push('点击立即复检')
+  return parts.join('\n')
 })
 
 const onlineNodes = computed(() => {
   let count = 1
   if (status.value.redisState === 'AVAILABLE') count += 1
-  if (status.value.maasMode === 'REAL') count += 1
+  // 只有已配置且未处于降级态时计入在线；最近调用失败降级时不虚标在线
+  if (effectiveMaasRuntimeState.value === 'HEALTHY' || effectiveMaasRuntimeState.value === 'READY') count += 1
   return count
 })
 
@@ -394,7 +465,7 @@ const syncUserAndStores = async () => {
 
 const refreshStatus = async (showTip = false) => {
   try {
-    status.value = await api.getSystemStatus()
+    status.value = await api.getSystemStatus(showTip)
     if (isAuthenticated.value && authState.currentStoreId) {
       const threshold = Number(currentStore.value?.marginThreshold ?? 25)
       const alerts: any = await api.getAlerts(threshold, false)
@@ -407,7 +478,11 @@ const refreshStatus = async (showTip = false) => {
       setAlertCount(0)
     }
     if (showTip) {
-      ElMessage.success('华为云底座运行态已刷新')
+      if (effectiveMaasRuntimeState.value === 'DEGRADED') {
+        ElMessage.warning(`云底座已复检：MaaS 最近一次调用发生降级（${status.value.maasLastError || '请检查接入点与 Key'}）`)
+      } else {
+        ElMessage.success('华为云底座运行态已复检刷新')
+      }
     }
   } catch {
     // 后端未启动时保持默认展示
@@ -847,7 +922,21 @@ onMounted(() => {
 .dot-green { background: #16a34a; box-shadow: 0 0 6px rgba(22, 163, 74, 0.6); }
 .dot-blue { background: #2563eb; box-shadow: 0 0 6px rgba(37, 99, 235, 0.6); }
 .dot-amber { background: #f59e0b; box-shadow: 0 0 6px rgba(245, 158, 11, 0.6); }
+.dot-red { background: #ef4444; box-shadow: 0 0 6px rgba(239, 68, 68, 0.65); }
 .dot-lavender { background: #8b5cf6; box-shadow: 0 0 6px rgba(139, 92, 246, 0.6); }
+
+.cloud-warn {
+  margin-top: 8px;
+  padding: 5px 8px;
+  border-radius: 8px;
+  background: rgba(254, 226, 226, 0.85);
+  color: #b91c1c;
+  font-size: 10.5px;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 
 .profile-row {
   display: flex;

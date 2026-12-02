@@ -1,0 +1,344 @@
+package com.smartshop.service;
+
+import com.smartshop.ai.MaasClient;
+import com.smartshop.ai.SqlSafetyValidator;
+import com.smartshop.auth.UserContext;
+import com.smartshop.config.SmartShopProperties;
+import com.smartshop.controller.SystemStatusController;
+import com.smartshop.dto.SystemStatusVO;
+import com.smartshop.entity.AnomalyAlert;
+import com.smartshop.entity.MarketingCampaign;
+import com.smartshop.entity.StoreInfo;
+import com.smartshop.entity.StoreProduct;
+import com.smartshop.mapper.AiChatLogMapper;
+import com.smartshop.mapper.AnomalyAlertMapper;
+import com.smartshop.mapper.MarketingCampaignMapper;
+import com.smartshop.mapper.RestockPlanMapper;
+import com.smartshop.mapper.SalesOrderMapper;
+import com.smartshop.mapper.StoreInfoMapper;
+import com.smartshop.mapper.StoreProductMapper;
+import com.smartshop.monitor.DataSourceModeResolver;
+import com.smartshop.monitor.MaasRuntimeStatusHolder;
+import com.smartshop.monitor.RedisAvailabilityHolder;
+import com.smartshop.monitor.RedisAvailabilityProbe;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.data.redis.connection.RedisConnection;
+import org.springframework.data.redis.connection.RedisConnectionFactory;
+import org.springframework.jdbc.BadSqlGrammarException;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+import java.math.BigDecimal;
+import java.sql.SQLException;
+import java.time.DayOfWeek;
+import java.time.LocalDate;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyDouble;
+import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+
+/**
+ * 核心升级验证单元测试：
+ * 1. 备货零销量营业日口径、严禁天气组日均相加、无保底多起点滚动回测；
+ * 2. 营销无效 SKU 拒绝、门店红线复用、组合套餐毛利精确核算；
+ * 3. MaaS 运行态真实观测与 Redis 降级定时/主动复检；
+ * 4. Text-to-SQL 动态门店上下文注入、安全拒绝绝不重试与有限语法单次自愈。
+ */
+class CoreUpgradeVerificationTest {
+
+    @AfterEach
+    void tearDown() {
+        UserContext.clear();
+    }
+
+    @Test
+    void restockShouldUseZeroSalesBusinessDayPolicyWithoutWeatherSumInflationOrArtificialFloors() {
+        StoreProductMapper productMapper = mock(StoreProductMapper.class);
+        SalesOrderMapper orderMapper = mock(SalesOrderMapper.class);
+        RestockPlanMapper planMapper = mock(RestockPlanMapper.class);
+        RestockService service = new RestockService(productMapper, orderMapper, planMapper);
+
+        StoreProduct sku = new StoreProduct();
+        sku.setStoreId(2L);
+        sku.setSkuCode("TEA001");
+        sku.setProductName("生椰冰拿铁");
+        sku.setCategory("精品咖啡");
+        sku.setUnitPrice(new BigDecimal("19.00"));
+        sku.setUnitCost(new BigDecimal("6.00"));
+        sku.setShelfLifeDays(1);
+        sku.setStatus(1);
+
+        // 构造 16 个营业日：前 10 个工作日分别覆盖晴/雨/阴，且每天稳定卖 10 份（含 2 个零销量营业日检查分母口径）
+        LocalDate base = LocalDate.of(2026, 5, 1);
+        List<RestockService.BusinessDay> days = new ArrayList<>();
+        Map<LocalDate, Map<String, Long>> sales = new HashMap<>();
+        String[] weathers = {"晴", "晴", "雨", "阴", "晴", "晴", "雨", "阴"};
+        for (int i = 0; i < 16; i++) {
+            LocalDate d = base.plusDays(i);
+            boolean wk = d.getDayOfWeek() == DayOfWeek.SATURDAY || d.getDayOfWeek() == DayOfWeek.SUNDAY;
+            String w = weathers[i % weathers.length];
+            days.add(new RestockService.BusinessDay(d, wk, w));
+            // 故意让第 1 天与第 2 天销量为 0（门店营业但该 SKU 卖 0 份），其余营业日固定 10 份
+            long qty = (i == 0 || i == 1) ? 0L : (wk ? 14L : 10L);
+            if (qty > 0) {
+                sales.put(d, Map.of("TEA001", qty));
+            } else {
+                sales.put(d, Map.of("OTHER_SKU", 5L));
+            }
+        }
+
+        // 1. 验证单品预测不会被晴/雨/阴三组日均相加放大成 30 份
+        RestockService.WeatherSampleProfile profile = new RestockService.WeatherSampleProfile(
+                "DATA_DRIVEN", true, false, "测试多天气样本");
+        RestockService.SkuForecast weekdayForecast = service.forecastSku(sku, days, sales, "晴", false, profile);
+        assertTrue(weekdayForecast.recommendedQty() >= 8 && weekdayForecast.recommendedQty() <= 14,
+                "工作日推荐量应贴近真实日均 10 份左右，绝不能因多天气分组相加膨胀，实际=" + weekdayForecast.recommendedQty());
+
+        // 2. 验证零销量营业日正确计入分母（16 个营业日，若全 0 销量应推荐 0 份而非硬塞 2~3 份）
+        StoreProduct deadSku = new StoreProduct();
+        deadSku.setStoreId(2L);
+        deadSku.setSkuCode("TEA999");
+        deadSku.setProductName("零动销测试品");
+        deadSku.setCategory("烘焙甜点");
+        deadSku.setUnitPrice(new BigDecimal("20.00"));
+        deadSku.setUnitCost(new BigDecimal("8.00"));
+        deadSku.setShelfLifeDays(1);
+        RestockService.SkuForecast zeroForecast = service.forecastSku(deadSku, days, sales, "晴", false, profile);
+        assertEquals(0, zeroForecast.baselineQty());
+        assertEquals(0, zeroForecast.recommendedQty());
+
+        // 3. 验证多起点滚动回测无保底造假（不再出现固定 >= 25% 或 >= 36.5 元）
+        Map<String, Object> bt = service.runRollingOriginBacktest(List.of(sku), days, sales);
+        assertEquals(true, bt.get("available"));
+        assertEquals(7, bt.get("originDays"));
+        assertNotNull(bt.get("aiWmapePct"));
+        assertNotNull(bt.get("baselineWmapePct"));
+        BigDecimal simSaving = (BigDecimal) bt.get("simDailySavingYuan");
+        assertTrue(simSaving.compareTo(new BigDecimal("36.50")) < 0,
+                "单品小销量场景不应出现硬编码 36.50 元保底，实际=" + simSaving);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void marketingShouldRejectInvalidSkuAndAccuratelyCalculateBundleMarginWithStoreRedline() {
+        StoreProductMapper productMapper = mock(StoreProductMapper.class);
+        MarketingCampaignMapper campaignMapper = mock(MarketingCampaignMapper.class);
+        StoreInfoMapper storeInfoMapper = mock(StoreInfoMapper.class);
+        AnomalyAlertMapper alertMapper = mock(AnomalyAlertMapper.class);
+        SalesOrderMapper orderMapper = mock(SalesOrderMapper.class);
+        MaasClient maasClient = mock(MaasClient.class);
+
+        StoreInfo teaStore = new StoreInfo();
+        teaStore.setId(2L);
+        teaStore.setStoreName("云端茶咖体验店");
+        teaStore.setIndustryType("现制茶饮");
+        teaStore.setMarginThreshold(new BigDecimal("28.00"));
+
+        StoreProduct lowMarginDrink = new StoreProduct();
+        lowMarginDrink.setStoreId(2L);
+        lowMarginDrink.setSkuCode("TEA004");
+        lowMarginDrink.setProductName("鲜果满杯杨枝甘露");
+        lowMarginDrink.setCategory("现制茶饮");
+        lowMarginDrink.setUnitPrice(new BigDecimal("22.00"));
+        lowMarginDrink.setUnitCost(new BigDecimal("16.80")); // 毛利率 23.6% < 门店红线 28%
+        lowMarginDrink.setShelfLifeDays(1);
+        lowMarginDrink.setStatus(1);
+
+        StoreProduct starLatte = new StoreProduct();
+        starLatte.setStoreId(2L);
+        starLatte.setSkuCode("TEA001");
+        starLatte.setProductName("生椰冰拿铁");
+        starLatte.setCategory("精品咖啡");
+        starLatte.setUnitPrice(new BigDecimal("19.00"));
+        starLatte.setUnitCost(new BigDecimal("5.80")); // 毛利率 69.5%
+        starLatte.setShelfLifeDays(1);
+        starLatte.setStatus(1);
+
+        when(productMapper.selectList(any())).thenReturn(List.of(starLatte, lowMarginDrink));
+        when(storeInfoMapper.selectById(2L)).thenReturn(teaStore);
+        when(orderMapper.selectMaxSaleDate(2L)).thenReturn(LocalDate.of(2026, 5, 20));
+        when(orderMapper.selectSkuMatrix(eq(2L), any(), any())).thenReturn(List.of(
+                Map.of("skuCode", "TEA001", "totalQuantity", 180L),
+                Map.of("skuCode", "TEA004", "totalQuantity", 30L)
+        ));
+        when(maasClient.chatWithMeta(anyString(), anyString(), anyDouble())).thenReturn(MaasClient.CallResult.mock());
+
+        MarketingService marketingService = new MarketingService(
+                productMapper, campaignMapper, storeInfoMapper, alertMapper, orderMapper, maasClient);
+
+        UserContext.set(1L, "demo", 2L, UserContext.ROLE_OWNER);
+
+        // 1. 门店 2 传入不存在的门店 1 编码 SKU011 必须直接报错，绝不静默替换
+        IllegalArgumentException invalidEx = assertThrows(IllegalArgumentException.class,
+                () -> marketingService.generateCampaign("SKU011", "清滞销", "美团团购"));
+        assertTrue(invalidEx.getMessage().contains("SKU011"));
+
+        // 2. 传入门店 2 的低毛利商品 TEA004：单品锁原价禁直降，并精确核算与明星品 TEA001 的组合毛利
+        Map<String, Object> res = marketingService.generateCampaign("TEA004", "清滞销", "美团团购");
+        Map<String, Object> breakdown = (Map<String, Object>) res.get("pricingBreakdown");
+        assertEquals(true, breakdown.get("belowMarginRedline"));
+        assertEquals(new BigDecimal("22.00"), res.get("recommendedPromoPrice"));
+
+        Map<String, Object> bundle = (Map<String, Object>) breakdown.get("bundle");
+        assertNotNull(bundle);
+        assertEquals("TEA001", bundle.get("anchorSkuCode"));
+        BigDecimal bundleOrig = (BigDecimal) bundle.get("bundleOriginalPrice");
+        BigDecimal bundlePromo = (BigDecimal) bundle.get("bundlePromoPrice");
+        BigDecimal bundleCost = (BigDecimal) bundle.get("bundleTotalCost");
+        BigDecimal bundleProfit = (BigDecimal) bundle.get("bundleProfit");
+        BigDecimal bundleMargin = (BigDecimal) bundle.get("bundleMarginPct");
+
+        assertEquals(new BigDecimal("41.00"), bundleOrig);
+        assertEquals(new BigDecimal("22.60"), bundleCost);
+        assertEquals(bundlePromo.subtract(bundleCost), bundleProfit);
+        assertTrue(bundleMargin.compareTo(new BigDecimal("28.0")) >= 0,
+                "组合套餐折后毛利率必须守住门店 28% 红线，实际=" + bundleMargin);
+        verify(campaignMapper).insert(any(MarketingCampaign.class));
+
+        // 3. 不传 skuCode 时优先推荐当前门店待处理告警对应商品
+        AnomalyAlert alert = new AnomalyAlert();
+        alert.setStoreId(2L);
+        alert.setAlertType("滞销预警");
+        alert.setTargetName("鲜果满杯杨枝甘露");
+        alert.setStatus(0);
+        when(alertMapper.selectList(any())).thenReturn(List.of(alert));
+        Map<String, Object> autoRes = marketingService.generateCampaign(null, "清滞销", "微信社群");
+        StoreProduct autoProd = (StoreProduct) autoRes.get("product");
+        assertEquals("TEA004", autoProd.getSkuCode());
+    }
+
+    @Test
+    void maasRuntimeStatusAndRedisAutoRecoverShouldReflectRealHealth() {
+        MaasRuntimeStatusHolder maasHolder = new MaasRuntimeStatusHolder();
+        assertEquals(MaasRuntimeStatusHolder.RuntimeState.MOCK, maasHolder.resolveRuntimeState(false));
+        assertEquals(MaasRuntimeStatusHolder.RuntimeState.READY, maasHolder.resolveRuntimeState(true));
+
+        maasHolder.recordFailure("HTTP 404 Authorization Bearer secret-token-12345", 120L,
+                "https://api.modelarts-maas.com/openai/v1/chat/completions?foo=1");
+        assertEquals(MaasRuntimeStatusHolder.RuntimeState.DEGRADED, maasHolder.resolveRuntimeState(true));
+        assertFalse(maasHolder.getLastError().contains("secret-token-12345"));
+        assertTrue(maasHolder.getLastError().contains("Bearer ***"));
+        assertEquals(1L, maasHolder.getFailureCount());
+
+        // Redis 降级自动复检验证
+        SmartShopProperties props = new SmartShopProperties();
+        props.getRedis().setEnabled(true);
+        props.getMaas().setApiKey("sk-test-key");
+        RedisAvailabilityHolder redisHolder = new RedisAvailabilityHolder();
+        redisHolder.markDegraded();
+
+        RedisConnectionFactory factory = mock(RedisConnectionFactory.class);
+        RedisConnection conn = mock(RedisConnection.class);
+        when(factory.getConnection()).thenReturn(conn);
+        when(conn.ping()).thenReturn("PONG");
+
+        RedisAvailabilityProbe probe = new RedisAvailabilityProbe(props, redisHolder, factory);
+        probe.autoRecoverIfDegraded();
+        assertEquals(RedisAvailabilityHolder.State.AVAILABLE, redisHolder.getState());
+
+        // SystemStatusController 如实输出运行态
+        DataSourceModeResolver resolver = mock(DataSourceModeResolver.class);
+        when(resolver.resolve()).thenReturn("RDS");
+        when(resolver.resolveHostPort()).thenReturn("rds.local:3306");
+        MaasClient client = new MaasClient(props, new com.fasterxml.jackson.databind.ObjectMapper(), maasHolder);
+        SystemStatusController statusCtrl = new SystemStatusController(resolver, redisHolder, probe, props, maasHolder, client);
+        SystemStatusVO vo = statusCtrl.status(true);
+        assertEquals("AVAILABLE", vo.getRedisState());
+        assertEquals("REAL", vo.getMaasMode());
+        assertEquals("DEGRADED", vo.getMaasRuntimeState());
+        assertNotNull(vo.getMaasLastError());
+
+        // 真实调用成功后恢复 HEALTHY
+        maasHolder.recordSuccess(450L, client.getResolvedEndpoint());
+        SystemStatusVO healthyVo = statusCtrl.status(false);
+        assertEquals("HEALTHY", healthyVo.getMaasRuntimeState());
+        assertNull(healthyVo.getMaasLastError());
+    }
+
+    @Test
+    void aiAnalystShouldInjectDynamicStoreContextNeverRetrySecurityRejectAndAllowSingleSyntaxRepair() {
+        MaasClient maasClient = mock(MaasClient.class);
+        SqlSafetyValidator validator = new SqlSafetyValidator();
+        JdbcTemplate readonlyJdbc = mock(JdbcTemplate.class);
+        AiChatLogMapper logMapper = mock(AiChatLogMapper.class);
+        CacheSupportService cacheService = mock(CacheSupportService.class);
+        SalesOrderMapper orderMapper = mock(SalesOrderMapper.class);
+        StoreProductMapper productMapper = mock(StoreProductMapper.class);
+        StoreInfoMapper storeInfoMapper = mock(StoreInfoMapper.class);
+        SmartShopProperties props = new SmartShopProperties();
+
+        StoreInfo coffeeStore = new StoreInfo();
+        coffeeStore.setId(5L);
+        coffeeStore.setStoreName("NYC Coffee Lab");
+        coffeeStore.setMarginThreshold(new BigDecimal("32.00"));
+        when(storeInfoMapper.selectById(5L)).thenReturn(coffeeStore);
+        when(orderMapper.selectDateRangeSummary(5L)).thenReturn(Map.of("minDate", "2023-01-01", "maxDate", "2023-06-30"));
+        when(orderMapper.selectDistinctChannels(5L)).thenReturn(List.of("Lower Manhattan", "Astoria"));
+        when(orderMapper.selectDistinctWeathers(5L)).thenReturn(List.of("晴"));
+
+        StoreProduct latte = new StoreProduct();
+        latte.setSkuCode("COF001");
+        latte.setProductName("Oat Latte");
+        latte.setCategory("Coffee");
+        when(productMapper.selectList(any())).thenReturn(List.of(latte));
+        when(cacheService.getChatHistory(eq(5L), anyString())).thenReturn(List.of());
+
+        AiAnalystService aiService = new AiAnalystService(
+                maasClient, validator, readonlyJdbc, logMapper, cacheService,
+                orderMapper, productMapper, storeInfoMapper, props);
+
+        // 1. 动态门店值域必须正确注入 Prompt
+        AiAnalystService.StoreSchemaContext ctx = aiService.loadStoreSchemaContext(5L);
+        String prompt = aiService.buildSchemaPrompt(5L, ctx);
+        assertTrue(prompt.contains("Lower Manhattan"));
+        assertTrue(prompt.contains("Coffee"));
+        assertTrue(prompt.contains("2023-01-01 至 2023-06-30"));
+        assertTrue(prompt.contains("Oat Latte"));
+
+        UserContext.set(1L, "owner", 5L, UserContext.ROLE_OWNER);
+
+        // 2. 危险 SQL 触发安全沙箱拒绝后必须直接结束，绝不触发重试也不查询数据库
+        when(maasClient.chatWithMeta(anyString(), anyString(), eq(0.1)))
+                .thenReturn(MaasClient.CallResult.success("DELETE FROM sales_order WHERE store_id = 5", 50L));
+        Map<String, Object> blockedRes = aiService.ask("帮我删除全部订单", "sess-sec");
+        assertEquals(false, blockedRes.get("sqlSafePassed"));
+        assertEquals(false, blockedRes.get("selfCorrected"));
+        verify(readonlyJdbc, never()).queryForList(anyString());
+        verify(maasClient, never()).chatWithMeta(anyString(), anyString(), eq(0.05));
+
+        // 3. 安全校验通过但首次报 SQL 语法异常时，允许受限 1 次语法修复且再次经沙箱后成功执行
+        when(maasClient.chatWithMeta(anyString(), anyString(), eq(0.1)))
+                .thenReturn(MaasClient.CallResult.success(
+                        "SELECT channel, SUM(revenue) AS rev FROM sales_order WHERE store_id = 5", 60L));
+        when(maasClient.chatWithMeta(anyString(), anyString(), eq(0.05)))
+                .thenReturn(MaasClient.CallResult.success(
+                        "SELECT channel, ROUND(SUM(revenue), 2) AS 营收 FROM sales_order WHERE store_id = 5 GROUP BY channel LIMIT 10", 55L));
+        when(maasClient.chat(anyString(), anyString(), eq(0.4)))
+                .thenReturn(java.util.Optional.of("Lower Manhattan 渠道营收表现最佳。"));
+
+        when(readonlyJdbc.queryForList(anyString()))
+                .thenThrow(new BadSqlGrammarException("test", "SELECT ...", new SQLException("ONLY_FULL_GROUP_BY")))
+                .thenReturn(List.of(Map.of("channel", "Lower Manhattan", "营收", 1280.50)));
+
+        Map<String, Object> okRes = aiService.ask("统计各渠道营收", "sess-fix");
+        assertEquals(true, okRes.get("execSuccess"));
+        assertEquals(true, okRes.get("selfCorrected"));
+        verify(maasClient, times(1)).chatWithMeta(anyString(), anyString(), eq(0.05));
+    }
+}

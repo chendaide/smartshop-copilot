@@ -3,7 +3,9 @@
     <div class="page-head">
       <div>
         <h1 class="page-title">AI 营销工坊</h1>
-        <p class="page-sub">自动校验商品零售价与单位成本，生成毛利守底促销策略与全渠道可发布文案</p>
+        <p class="page-sub">
+          基于当前门店真实售价、成本与 {{ storeMarginThreshold }}% 毛利红线确定性核算单品/组合定价，由 AI 输出可发布推广文案
+        </p>
       </div>
     </div>
 
@@ -12,11 +14,12 @@
       <section class="surface-card config-card">
         <div class="block-header">
           <span class="block-title">营销策略配置</span>
+          <span class="pill-badge pill-lavender num-tabular">红线 {{ storeMarginThreshold }}%</span>
         </div>
 
         <el-form label-position="top">
-          <el-form-item label="目标商品（自动标注低毛利 / 滞销关注品）">
-            <el-select v-model="form.skuCode" style="width: 100%" filterable>
+          <el-form-item label="目标商品（按当前门店真实告警与红线自动标注）">
+            <el-select v-model="form.skuCode" style="width: 100%" filterable placeholder="请选择当前门店在售商品">
               <el-option
                 v-for="p in products"
                 :key="p.skuCode"
@@ -59,28 +62,33 @@
           <button
             type="button"
             class="btn-ink full-btn"
-            :disabled="generating"
+            :disabled="generating || !form.skuCode"
             @click="handleGenerate"
           >
-            {{ generating ? '正在生成方案...' : '一键生成毛利守底策略与文案' }}
+            {{ generating ? '正在核算毛利并生成方案...' : '一键核算毛利底线并生成文案' }}
           </button>
         </el-form>
 
         <div class="guard-note">
-          <strong>AI 毛利底线保护：</strong>系统实时读取数据库中的售价与单位成本，自动锁死安全促销底价，避免盲目打折造成“越卖越亏”。
+          <strong>确定性毛利守底：</strong>全部安全底价、套餐组合售价与折后毛利率均由后端基于当前门店真实成本核算；低毛利品自动锁定原价并匹配高毛利明星品搭售，大模型严禁擅自改价。
         </div>
       </section>
 
       <!-- 右侧：方案与文案预览区 -->
       <section class="surface-card preview-card" v-loading="generating">
         <div class="block-header">
-          <span class="block-title">生成方案与推广文案</span>
+          <span class="block-title">可核算毛利方案与推广文案</span>
           <button v-if="currentResult" type="button" class="btn-ghost" @click="copyText">
             一键复制文案
           </button>
         </div>
 
         <template v-if="currentResult">
+          <!-- 若配置了真实 MaaS 但本次请求异常降级，透明提示 -->
+          <div v-if="currentResult.degraded" class="degraded-banner">
+            <strong>MaaS 调用降级提示：</strong>{{ currentResult.degradedReason || '华为云 MaaS 暂不可达，已平滑使用本地文案模板兜底（定价核算不受影响）。' }}
+          </div>
+
           <div class="price-grid">
             <div class="price-tile">
               <span>标准售价</span>
@@ -92,16 +100,52 @@
             </div>
             <div class="price-tile">
               <span>标称毛利率</span>
-              <strong class="num-tabular">{{ currentResult.grossMarginPct }}%</strong>
+              <strong class="num-tabular" :class="{ 'text-red': currentResult.pricingBreakdown?.belowMarginRedline }">
+                {{ currentResult.grossMarginPct }}%
+              </strong>
             </div>
             <div class="price-tile is-accent">
-              <span>AI 安全促销价</span>
+              <span>{{ currentResult.pricingBreakdown?.belowMarginRedline ? '单品保底价(禁直降)' : '单品安全促销价' }}</span>
               <strong class="num-tabular">¥ {{ currentResult.recommendedPromoPrice }}</strong>
             </div>
           </div>
 
+          <!-- 后端确定性核算的“高毛利明星品 + 目标品”组合套餐毛利明细 -->
+          <div v-if="currentResult.pricingBreakdown?.bundle" class="bundle-card">
+            <div class="sub-head">
+              <span>
+                可核算组合套餐：{{ currentResult.pricingBreakdown.bundle.anchorProductName }} + {{ currentResult.product.productName }}
+              </span>
+              <span class="pill-badge pill-green num-tabular">
+                折后组合毛利率 {{ currentResult.pricingBreakdown.bundle.bundleMarginPct }}%
+              </span>
+            </div>
+            <div class="bundle-metrics num-tabular">
+              <div>
+                <span>组合原价</span>
+                <strong>¥ {{ currentResult.pricingBreakdown.bundle.bundleOriginalPrice }}</strong>
+              </div>
+              <div>
+                <span>推荐套餐价</span>
+                <strong class="accent-price">¥ {{ currentResult.pricingBreakdown.bundle.bundlePromoPrice }}</strong>
+              </div>
+              <div>
+                <span>顾客立省</span>
+                <strong>¥ {{ currentResult.pricingBreakdown.bundle.bundleDiscountAmount }}</strong>
+              </div>
+              <div>
+                <span>组合总成本</span>
+                <strong>¥ {{ currentResult.pricingBreakdown.bundle.bundleTotalCost }}</strong>
+              </div>
+              <div>
+                <span>单套实赚毛利</span>
+                <strong class="profit-val">¥ {{ currentResult.pricingBreakdown.bundle.bundleProfit }}</strong>
+              </div>
+            </div>
+          </div>
+
           <div class="strategy-card">
-            <div class="sub-head">定制定价与满减组合策略</div>
+            <div class="sub-head">定制定价与满减组合策略（后端确定性核算）</div>
             <p>{{ currentResult.campaign.discountStrategy }}</p>
           </div>
 
@@ -110,9 +154,15 @@
               <span>{{ currentResult.campaign.channel }} 专属推广文案</span>
               <span
                 class="pill-badge"
-                :class="currentResult.engineMode === 'REAL_MAAS' ? 'pill-green' : 'pill-lavender'"
+                :class="currentResult.engineMode === 'REAL_MAAS' ? 'pill-green' : currentResult.degraded ? 'pill-amber' : 'pill-lavender'"
               >
-                {{ currentResult.engineMode === 'REAL_MAAS' ? '华为云 MaaS 生成' : '智能模板引擎生成' }}
+                {{
+                  currentResult.engineMode === 'REAL_MAAS'
+                    ? '华为云 MaaS 生成'
+                    : currentResult.degraded
+                      ? 'MaaS 降级 · 模板兜底'
+                      : '智能模板引擎生成'
+                }}
               </span>
             </div>
             <pre class="copy-pre">{{ currentResult.campaign.copywriting }}</pre>
@@ -125,8 +175,8 @@
               <path d="M12 2L15 8.5L22 9.5L17 14.5L18.2 21.5L12 18.2L5.8 21.5L7 14.5L2 9.5L9 8.5L12 2Z" />
             </svg>
           </div>
-          <div class="empty-title">准备生成高转化门店文案</div>
-          <div class="empty-desc">在左侧选择商品、营销目标与渠道，点击按钮即可获得带毛利保护的完整方案</div>
+          <div class="empty-title">准备生成可核算毛利的门店促销方案</div>
+          <div class="empty-desc">在左侧选择当前门店商品、营销目标与渠道，系统将自动计算不亏本底价与明星品组合毛利</div>
         </div>
       </section>
     </div>
@@ -153,14 +203,21 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
+import { currentStore } from '../stores/auth'
+
+const route = useRoute()
 
 const products = ref<any[]>([])
+const alerts = ref<any[]>([])
 const historyList = ref<any[]>([])
 const generating = ref(false)
 const currentResult = ref<any>(null)
+
+const storeMarginThreshold = computed(() => Number(currentStore.value?.marginThreshold ?? 25))
 
 const goalOptions = [
   { label: '清滞销', value: '清滞销' },
@@ -170,32 +227,105 @@ const goalOptions = [
 const channelOptions = ['美团团购', '抖音短视频', '微信社群']
 
 const form = reactive({
-  skuCode: 'SKU011',
+  skuCode: '',
   campaignGoal: '清滞销',
   channel: '美团团购'
 })
 
+// 按当前门店真实待处理告警建立目标商品名集合，彻底取代单店 SKU011 硬编码
+const slowProductNames = computed(() => {
+  return new Set(
+    alerts.value
+      .filter((a) => a.status === 0 && a.alertType === '滞销预警' && a.targetName)
+      .map((a) => String(a.targetName))
+  )
+})
+
+const lowMarginProductNames = computed(() => {
+  return new Set(
+    alerts.value
+      .filter((a) => a.status === 0 && a.alertType === '低毛利预警' && a.targetName)
+      .map((a) => String(a.targetName))
+  )
+})
+
 const formatProductLabel = (p: any) => {
-  const margin = (((Number(p.unitPrice) - Number(p.unitCost)) / Number(p.unitPrice)) * 100).toFixed(1)
-  const tag =
-    p.skuCode === 'SKU011' ? ' [滞销关注]' : Number(margin) < 25 ? ' [低毛利警告]' : ''
-  return `${p.skuCode} · ${p.productName}（¥${p.unitPrice} / 毛利率 ${margin}%）${tag}`
+  const price = Number(p.unitPrice || 0)
+  const cost = Number(p.unitCost || 0)
+  const margin = price > 0 ? (((price - cost) / price) * 100).toFixed(1) : '0.0'
+  const tags: string[] = []
+  if (slowProductNames.value.has(p.productName)) {
+    tags.push('滞销关注')
+  }
+  if (lowMarginProductNames.value.has(p.productName) || Number(margin) < storeMarginThreshold.value) {
+    tags.push('低毛利预警')
+  }
+  const tagText = tags.length ? ` [${tags.join(' / ')}]` : ''
+  return `${p.skuCode} · ${p.productName}（¥${p.unitPrice} / 毛利率 ${margin}%）${tagText}`
+}
+
+// 按路由带参 > 当前门店异常商品 > 首款在售商品的优先级安全选定默认 SKU
+const resolveInitialSelection = () => {
+  if (!products.value.length) {
+    form.skuCode = ''
+    return
+  }
+
+  const queryGoal = typeof route.query.goal === 'string' ? route.query.goal.trim() : ''
+  if (queryGoal && goalOptions.some((g) => g.value === queryGoal)) {
+    form.campaignGoal = queryGoal
+  }
+
+  const querySku = typeof route.query.skuCode === 'string' ? route.query.skuCode.trim() : ''
+  if (querySku) {
+    const exact = products.value.find((p) => String(p.skuCode).toLowerCase() === querySku.toLowerCase())
+    if (exact) {
+      form.skuCode = exact.skuCode
+      return
+    }
+  }
+
+  // 若当前已选 SKU 仍在当前门店商品列表中则保持不变
+  if (form.skuCode && products.value.some((p) => p.skuCode === form.skuCode)) {
+    return
+  }
+
+  // 自动优先选中当前门店第一款滞销或低毛利异常商品
+  const alertSku = products.value.find(
+    (p) => slowProductNames.value.has(p.productName) || lowMarginProductNames.value.has(p.productName)
+  )
+  form.skuCode = alertSku ? alertSku.skuCode : products.value[0].skuCode
 }
 
 const loadBase = async () => {
   try {
-    products.value = await api.getProducts()
-    historyList.value = await api.getMarketingList()
+    const [prodList, alertList, hist] = await Promise.all([
+      api.getProducts(),
+      api.getAlerts(storeMarginThreshold.value, false).catch(() => []),
+      api.getMarketingList()
+    ])
+    products.value = Array.isArray(prodList) ? prodList : []
+    alerts.value = Array.isArray(alertList) ? alertList : []
+    historyList.value = Array.isArray(hist) ? hist : []
+    resolveInitialSelection()
   } catch {
     // 后端未启动时忽略
   }
 }
 
 const handleGenerate = async () => {
+  if (!form.skuCode) {
+    ElMessage.warning('请先选择目标商品')
+    return
+  }
   generating.value = true
   try {
     currentResult.value = await api.generateMarketing({ ...form })
-    ElMessage.success('营销策略与推广文案已生成并归档')
+    if (currentResult.value?.degraded) {
+      ElMessage.warning('华为云 MaaS 本次调用降级，已使用本地模板输出文案（毛利定价核算准确有效）')
+    } else {
+      ElMessage.success('可核算毛利策略与推广文案已生成并归档')
+    }
     historyList.value = await api.getMarketingList()
   } catch (err: any) {
     ElMessage.error(err.message)
@@ -210,6 +340,13 @@ const copyText = async () => {
   await navigator.clipboard.writeText(text)
   ElMessage.success('推广文案已复制到剪贴板')
 }
+
+watch(
+  () => [route.query.skuCode, route.query.goal],
+  () => {
+    resolveInitialSelection()
+  }
+)
 
 onMounted(() => {
   loadBase()
@@ -296,11 +433,22 @@ onMounted(() => {
   line-height: 1.65;
 }
 
+.degraded-banner {
+  margin-bottom: 14px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: rgba(254, 243, 199, 0.85);
+  border: 1px solid rgba(245, 158, 11, 0.35);
+  color: #92400e;
+  font-size: 12.5px;
+  line-height: 1.5;
+}
+
 .price-grid {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
-  margin-bottom: 16px;
+  margin-bottom: 14px;
 }
 
 .price-tile {
@@ -325,12 +473,55 @@ onMounted(() => {
   color: var(--ink-primary);
 }
 
+.price-tile strong.text-red {
+  color: #dc2626;
+}
+
 .price-tile.is-accent {
   background: linear-gradient(145deg, rgba(219, 234, 254, 0.85), rgba(237, 233, 254, 0.75));
 }
 
 .price-tile.is-accent strong {
   color: var(--brand-blue);
+}
+
+.bundle-card {
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(239, 246, 255, 0.72);
+  border: 1px solid rgba(59, 130, 246, 0.22);
+  margin-bottom: 14px;
+}
+
+.bundle-metrics {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bundle-metrics > div {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.bundle-metrics span {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+.bundle-metrics strong {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.bundle-metrics .accent-price {
+  color: var(--brand-blue);
+}
+
+.bundle-metrics .profit-val {
+  color: #15803d;
 }
 
 .strategy-card {
@@ -351,6 +542,8 @@ onMounted(() => {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   font-size: 13px;
   font-weight: 700;
   color: var(--ink-primary);
@@ -411,6 +604,10 @@ onMounted(() => {
   }
 
   .price-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .bundle-metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
 }

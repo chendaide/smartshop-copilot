@@ -64,9 +64,9 @@
 
           <div class="etl-highlights">
             <div class="hl-chip">自动识别中英文异构表头</div>
-            <div class="hl-chip">自动推导 单价×数量 营收</div>
-            <div class="hl-chip">历史日期一键平滑对齐至近 30 天</div>
-            <div class="hl-chip">新 SKU 自动建档与多租户隔离</div>
+            <div class="hl-chip">支持 10 万+ 行全量自动分片入库</div>
+            <div class="hl-chip">分品类成本与毛利智能推导</div>
+            <div class="hl-chip">新 SKU 自动建档与按批次可回滚</div>
           </div>
         </div>
 
@@ -166,31 +166,36 @@
             <div v-if="userMapping.costAmount" class="opt-row">
               <div class="opt-info">
                 <div class="opt-title">成本列口径（已映射：{{ userMapping.costAmount }}）</div>
-                <div class="opt-desc">若原表成本列为单品/单位成本，请选择「单位成本（自动 × 数量）」以确保毛利准确</div>
+                <div class="opt-desc">区分账单成本列是「该行总成本」还是「单份成本」；默认按列名自动识别</div>
               </div>
-              <el-select v-model="importOptions.costMode" size="small" style="width: 240px">
+              <el-select v-model="importOptions.costMode" size="small" style="width: 268px">
                 <el-option label="自动识别（按列名判断）" value="auto" />
                 <el-option label="订单行总成本（直接入库）" value="total" />
-                <el-option label="单位/单品成本（自动 × 数量）" value="unit" />
+                <el-option label="单份/单位成本（自动 × 数量）" value="unit" />
               </el-select>
             </div>
 
             <div class="opt-row">
               <div class="opt-info">
-                <div class="opt-title">数据导入规模（浏览器侧极速切片）</div>
-                <div class="opt-desc">针对 10 万行以上大型 POS 账单，自动按日期窗口或行数切片，保障秒级入库</div>
+                <div class="opt-title">数据导入范围</div>
+                <div class="opt-desc">支持 10 万+ 行月度大账单全量导入，超过 5,000 行自动分片流式写入并归入同一批次</div>
               </div>
-              <el-select v-model="importOptions.scope" size="small" style="width: 240px">
-                <el-option label="最近 30 天窗口（推荐，上限 5000 条）" value="recent30" />
-                <el-option label="前 3000 条快速导入" value="top3000" />
-                <el-option label="前 10000 条全量分析" value="top10000" />
+              <el-select v-model="importOptions.scope" size="small" style="width: 268px">
+                <el-option
+                  :label="`全量导入（全部 ${rawDataRows.length.toLocaleString()} 行，自动分片）`"
+                  value="full"
+                />
+                <el-option label="仅账单最近 30 天全量（不抽样）" value="recent30_full" />
+                <el-option label="快速体验（仅导入前 3,000 行）" value="top3000" />
               </el-select>
             </div>
 
             <div class="opt-row">
               <div class="opt-info">
-                <div class="opt-title">历史日期平滑对齐至近 30 天</div>
-                <div class="opt-desc">完整保留原始客流周期曲线，将 2023 等历史公开账单平移至今天，导入即点亮大屏</div>
+                <div class="opt-title">历史日期平滑对齐至近期</div>
+                <div class="opt-desc">
+                  将历史归档账单的最新日期平移至今天并保留完整波动曲线，适合往期复盘；导入本月真实营业账单建议关闭
+                </div>
               </div>
               <el-switch v-model="importOptions.alignDatesToRecent" />
             </div>
@@ -198,21 +203,44 @@
             <div class="opt-row">
               <div class="opt-info">
                 <div class="opt-title">导入前清空当前门店旧数据</div>
-                <div class="opt-desc">开启后将覆盖当前门店原有订单与商品（不影响其他门店）；关闭则追加写入</div>
+                <div class="opt-desc">开启后先对全部待导行校验，无错再覆盖当前门店旧订单与商品（不影响其他门店）；关闭则追加去重</div>
               </div>
               <el-switch v-model="importOptions.clearExisting" />
             </div>
           </div>
 
+          <!-- 大账单分片流式入库实时进度条 -->
+          <div v-if="importingMapped && importProgress.totalRows > 0" class="chunk-progress-box">
+            <div class="chunk-progress-head">
+              <strong>
+                正在分片清洗入库（第 {{ importProgress.currentChunk }} / {{ importProgress.totalChunks }} 批）
+              </strong>
+              <span class="num-tabular">
+                {{ importProgress.processedRows.toLocaleString() }} / {{ importProgress.totalRows.toLocaleString() }} 行
+                · 累计新增 {{ importProgress.importedRows.toLocaleString() }} 条
+              </span>
+            </div>
+            <el-progress
+              :percentage="importProgressPct"
+              :stroke-width="8"
+              :show-text="false"
+              color="#2563EB"
+            />
+          </div>
+
           <div class="step-actions">
-            <button type="button" class="btn-ghost" @click="resetWizard">返回重新上传</button>
+            <button type="button" class="btn-ghost" :disabled="importingMapped" @click="resetWizard">返回重新上传</button>
             <button
               type="button"
               class="btn-ink"
               :disabled="importingMapped"
               @click="handleConfirmImport"
             >
-              {{ importingMapped ? '正在清洗建档并批量入库...' : '确认映射并一键清洗入库' }}
+              {{
+                importingMapped
+                  ? `正在分片入库 (${importProgress.currentChunk}/${importProgress.totalChunks})...`
+                  : '确认映射并一键清洗入库'
+              }}
             </button>
           </div>
         </div>
@@ -269,46 +297,81 @@
         </div>
       </section>
 
-      <!-- 右侧：内置 30 天脱敏数据集 -->
+      <!-- 右侧：当前门店数据概览与接入指南 -->
       <section class="surface-card demo-side-card">
         <div class="block-header">
-          <span class="block-title">30 天脱敏门店数据集</span>
-          <span class="pill-badge pill-lavender">演示与评测底座</span>
+          <span class="block-title">当前门店数据概览</span>
+          <span class="pill-badge pill-blue">{{ currentStore?.industryType || '在营门店' }}</span>
         </div>
 
-        <p class="desc-text">
-          仅为当前门店生成贴近真实中小餐饮业态的
-          <strong>30 天脱敏 SKU 与销售流水</strong>（不影响其他门店；若当前门店已有真实导入流水，系统会自动拦截保护防止误删）：
+        <p class="store-overview-name">
+          当前接入门店：<strong>{{ currentStore?.storeName || '未选择门店' }}</strong>
         </p>
+
+        <div class="store-kpi-grid">
+          <div class="store-kpi-item">
+            <span class="sk-label">有效批次</span>
+            <strong class="sk-val num-tabular">{{ storeDataSummary.activeBatches }}</strong>
+          </div>
+          <div class="store-kpi-item">
+            <span class="sk-label">累计入库流水</span>
+            <strong class="sk-val num-tabular text-blue">{{ storeDataSummary.totalImportedRows.toLocaleString() }}</strong>
+          </div>
+          <div class="store-kpi-item">
+            <span class="sk-label">累计建档商品</span>
+            <strong class="sk-val num-tabular">{{ storeDataSummary.totalNewSkus }}</strong>
+          </div>
+        </div>
+
+        <div class="store-range-pill num-tabular">
+          <span class="sr-dot" :class="storeDataSummary.totalImportedRows > 0 ? 'is-live' : 'is-empty'"></span>
+          <span>
+            {{
+              storeDataSummary.latestDateRange
+                ? `最近覆盖周期：${storeDataSummary.latestDateRange}`
+                : '当前为空白门店，上传任意 POS / 外卖账单即可启用诊断'
+            }}
+          </span>
+        </div>
 
         <div class="feature-stack">
           <div class="feature-item">
             <span class="f-dot blue"></span>
             <div>
-              <strong>多渠道结构：</strong>涵盖堂食、美团外卖、饿了么、小程序 4 大渠道。
+              <strong>多来源账单直传：</strong>兼容美团、饿了么、客如云及自定义 Excel / CSV，自动识别 UTF-8 / GBK 编码。
             </div>
           </div>
           <div class="feature-item">
             <span class="f-dot purple"></span>
             <div>
-              <strong>周期与天气特征：</strong>周末日均订单约 1.5 倍；雨天堂食下滑、外卖占比自动抬升。
+              <strong>10 万+ 无上限入库：</strong>大账单自动按 5,000 行分片流式写入，归并至同一批次并支持实时进度追踪。
             </div>
           </div>
           <div class="feature-item">
-            <span class="f-dot red"></span>
+            <span class="f-dot green"></span>
             <div>
-              <strong>异常检测埋点：</strong>内置低毛利单品与滞销单品，便于实时验证告警扫描与智能备货压减效果。
+              <strong>防重与随时回滚：</strong>按行指纹幂等去重；若发现误导，可在下方治理台一键精准撤销对应批次。
             </div>
           </div>
         </div>
 
         <button
+          v-if="storeDataSummary.totalImportedRows > 0"
           type="button"
           class="btn-ink reset-btn"
+          @click="router.push('/dashboard')"
+        >
+          前往经营诊断大屏 →
+        </button>
+
+        <button
+          v-else
+          type="button"
+          class="btn-ghost reset-btn"
           :disabled="resetting"
           @click="handleInitDemo"
         >
-          {{ resetting ? '正在初始化数据...' : '一键初始化 / 重置 30 天脱敏数据集' }}
+          {{ resetting ? '正在生成体验数据...' : '暂无本地账单？填充 30 天空白店示例数据' }}
         </button>
 
         <div v-if="demoResult" class="success-banner">
@@ -409,7 +472,7 @@
             </template>
           </el-table-column>
 
-          <el-table-column label="操作" width="115" fixed="right" align="right">
+          <el-table-column label="操作" width="115" align="right">
             <template #default="{ row }">
               <button
                 v-if="row.status === 1"
@@ -430,7 +493,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import * as XLSX from 'xlsx'
@@ -463,12 +526,29 @@ const autoFillNotes = ref<string[]>([])
 const userMapping = reactive<Record<string, string>>({})
 const originalSuggestedMapping = reactive<Record<string, string>>({})
 
+const CHUNK_SIZE = 5000
+const MAX_MONEY_VALUE = 99999999.99
+const MAX_ORDER_QTY = 1000000
+
 const importOptions = reactive({
-  scope: 'recent30' as 'recent30' | 'top3000' | 'top10000',
+  scope: 'full' as 'full' | 'recent30_full' | 'top3000',
   alignDatesToRecent: true,
   clearExisting: false,
   defaultCostRatePct: 42,
   costMode: 'auto' as 'auto' | 'total' | 'unit'
+})
+
+const importProgress = reactive({
+  currentChunk: 0,
+  totalChunks: 0,
+  processedRows: 0,
+  totalRows: 0,
+  importedRows: 0
+})
+
+const importProgressPct = computed(() => {
+  if (!importProgress.totalRows) return 0
+  return Math.min(100, Math.round((importProgress.processedRows / importProgress.totalRows) * 100))
 })
 
 const importReport = ref<any>(null)
@@ -480,6 +560,17 @@ const batches = ref<any[]>([])
 const loadingBatches = ref(false)
 const rollingBackId = ref<number | null>(null)
 const clearingStore = ref(false)
+
+/** 基于当前门店有效批次实时汇总数据资产概览 */
+const storeDataSummary = computed(() => {
+  const active = batches.value.filter((b) => b.status === 1)
+  return {
+    activeBatches: active.length,
+    totalImportedRows: active.reduce((sum, b) => sum + Number(b.importedRows || 0), 0),
+    totalNewSkus: active.reduce((sum, b) => sum + Number(b.newSkuCount || 0), 0),
+    latestDateRange: active.find((b) => b.alignedDateRange)?.alignedDateRange || ''
+  }
+})
 
 /** 实时同步当前门店待处理告警角标（导入/撤销/清空后立即更新侧边栏与顶部通知数） */
 const syncCurrentStoreAlertBadge = async () => {
@@ -691,6 +782,20 @@ const handleFileSelect = async (file: File): Promise<boolean> => {
       originalSuggestedMapping[f.fieldKey] = f.sourceColumn || ''
     }
 
+    // 智能判定默认是否需要历史日期平移：若账单最新日期已在近 30 天内（当月真实账单），默认关闭平移
+    const dateIdx = headers.indexOf(userMapping.saleDate || '')
+    let maxDateTs = -Infinity
+    if (dateIdx >= 0) {
+      for (let i = 0; i < dataRows.length; i++) {
+        const ts = parseDateTimestamp(dataRows[i][dateIdx])
+        if (ts !== null && ts > maxDateTs) {
+          maxDateTs = ts
+        }
+      }
+    }
+    importOptions.alignDatesToRecent =
+      maxDateTs > -Infinity ? Date.now() - maxDateTs > 30 * 86400 * 1000 : false
+
     currentStep.value = 2
     ElMessage.success(`已解析 ${dataRows.length.toLocaleString()} 行数据，AI 已完成字段智能映射`)
   } catch (err: any) {
@@ -734,31 +839,58 @@ const getConfidenceClass = (field: MappingFieldItem): string => {
 }
 
 /**
- * 浏览器侧解析日期时间戳（用于最近 30 天窗口切片）。
+ * 浏览器侧解析日期时间戳（支持 YYYY-MM-DD、M/D/YYYY、紧凑 YYYYMMDD 及 Excel 日期序列号）。
  */
 const parseDateTimestamp = (raw: string): number | null => {
   if (!raw) return null
   const text = raw.trim().split(/[T\s]/)[0]
+  if (/^\d{8}$/.test(text)) {
+    const iso = `${text.slice(0, 4)}-${text.slice(4, 6)}-${text.slice(6, 8)}`
+    const ts = Date.parse(iso)
+    return Number.isNaN(ts) ? null : ts
+  }
+  if (/^\d{5}(\.\d+)?$/.test(text)) {
+    const serial = Math.floor(Number(text))
+    if (serial >= 25569 && serial <= 73050) {
+      return Date.UTC(1899, 11, 30) + serial * 86400 * 1000
+    }
+  }
   const normalized = text.replace(/\./g, '-')
   const ts = Date.parse(normalized)
   return Number.isNaN(ts) ? null : ts
 }
 
+const formatIsoDate = (ts: number): string => {
+  const d = new Date(ts)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `${y}-${m}-${day}`
+}
+
+const parseMoneyValue = (raw: string): number | null => {
+  if (!raw) return null
+  const cleaned = raw.trim().replace(/[¥￥$€£,\s]/g, '')
+  if (!cleaned) return null
+  const num = Number(cleaned)
+  return Number.isFinite(num) ? num : null
+}
+
 /**
- * 按所选导入规模对原始行切片并转为 Record<string, string>[] 提交后端。
+ * 按所选导入范围筛选待提交的原始行集合，并计算全文件统一参考最新日期（用于多片一致平移）。
  */
-const sliceRowsForSubmit = (): Record<string, string>[] => {
+const prepareRowsForChunkedSubmit = (): {
+  selectedRows: string[][]
+  referenceMaxDate?: string
+} => {
   const headers = parsedHeaders.value
   const allRows = rawDataRows.value
+  const dateColIdx = headers.indexOf(userMapping.saleDate || '')
   let selectedRows: string[][] = []
 
   if (importOptions.scope === 'top3000') {
     selectedRows = allRows.slice(0, 3000)
-  } else if (importOptions.scope === 'top10000') {
-    selectedRows = allRows.slice(0, 10000)
-  } else {
-    // 最近 30 天窗口（推荐，上限 5000 条）
-    const dateColIdx = headers.indexOf(userMapping.saleDate || '')
+  } else if (importOptions.scope === 'recent30_full') {
     if (dateColIdx >= 0) {
       let maxTs = -Infinity
       const rowTsList = new Array<number | null>(allRows.length)
@@ -771,72 +903,85 @@ const sliceRowsForSubmit = (): Record<string, string>[] => {
       }
       if (maxTs > -Infinity) {
         const minWindowTs = maxTs - 29 * 86400 * 1000
-        const windowRows: string[][] = []
-        const invalidDateRows: string[][] = []
         for (let i = 0; i < allRows.length; i++) {
           const ts = rowTsList[i]
-          if (ts === null) {
-            invalidDateRows.push(allRows[i])
-          } else if (ts >= minWindowTs) {
-            windowRows.push(allRows[i])
+          if (ts !== null && ts >= minWindowTs) {
+            selectedRows.push(allRows[i])
+          } else if (ts === null && importOptions.clearExisting) {
+            // 覆盖模式下保留无效日期行以便预检精准拦截，避免残缺账单覆盖旧库
+            selectedRows.push(allRows[i])
           }
-        }
-        // 覆盖导入模式下对窗口内全部行预检必填字段，防止抽样步长漏掉非法的坏行
-        const invalidFieldRows: string[][] = []
-        if (importOptions.clearExisting) {
-          const nameIdx = headers.indexOf(userMapping.productName || '')
-          const qtyIdx = headers.indexOf(userMapping.quantity || '')
-          const revIdx = headers.indexOf(userMapping.revenue || '')
-          const priceIdx = headers.indexOf(userMapping.unitPrice || '')
-          for (const row of windowRows) {
-            const nameVal = nameIdx >= 0 ? (row[nameIdx] || '').trim() : ''
-            const qtyNum = qtyIdx >= 0 ? Number((row[qtyIdx] || '').replace(/,/g, '')) : NaN
-            const revNum = revIdx >= 0 ? Number((row[revIdx] || '').replace(/[¥￥$€£,\s]/g, '')) : NaN
-            const priceNum = priceIdx >= 0 ? Number((row[priceIdx] || '').replace(/[¥￥$€£,\s]/g, '')) : NaN
-            const moneyValid = (revIdx >= 0 && revNum > 0) || (priceIdx >= 0 && priceNum > 0)
-            if (!nameVal || !Number.isFinite(qtyNum) || qtyNum <= 0 || !moneyValid) {
-              invalidFieldRows.push(row)
-              if (invalidFieldRows.length >= 20) break
-            }
-          }
-        }
-        // 若 30 天窗口超过 5000 条，等步长均匀抽样至 5000 条，完整保留全月每日客流曲线
-        if (windowRows.length > 5000) {
-          const step = windowRows.length / 5000
-          for (let k = 0; k < 5000; k++) {
-            selectedRows.push(windowRows[Math.floor(k * step)])
-          }
-        } else {
-          selectedRows = windowRows
-        }
-        // 覆盖导入模式下绝不静默丢弃无效日期行或非法字段行，一并提交给后端触发中止覆盖保护
-        if (importOptions.clearExisting && (invalidDateRows.length > 0 || invalidFieldRows.length > 0)) {
-          selectedRows = [...selectedRows, ...invalidDateRows.slice(0, 20), ...invalidFieldRows]
         }
       }
     }
     if (!selectedRows.length) {
-      selectedRows = allRows.slice(0, 5000)
+      selectedRows = allRows
+    }
+  } else {
+    // full：全量导入，无行数上限（自动分片流式写入）
+    selectedRows = allRows
+  }
+
+  let refMaxTs = -Infinity
+  if (dateColIdx >= 0) {
+    for (let i = 0; i < selectedRows.length; i++) {
+      const ts = parseDateTimestamp(selectedRows[i][dateColIdx])
+      if (ts !== null && ts > refMaxTs) {
+        refMaxTs = ts
+      }
     }
   }
 
-  // 仅提取当前映射中实际使用到的列，大幅缩减 JSON 传输体积
-  const activeCols = Array.from(
-    new Set(Object.values(userMapping).filter((c) => Boolean(c && c.trim())))
-  )
-  const activeIndexes = activeCols.map((col) => ({ col, idx: headers.indexOf(col) })).filter((x) => x.idx >= 0)
-
-  return selectedRows.map((row) => {
-    const obj: Record<string, string> = {}
-    for (const { col, idx } of activeIndexes) {
-      obj[col] = row[idx] ?? ''
-    }
-    return obj
-  })
+  return {
+    selectedRows,
+    referenceMaxDate: refMaxTs > -Infinity ? formatIsoDate(refMaxTs) : undefined
+  }
 }
 
 /**
- * Step 2 -> Step 3：提交确认映射与切片行，触发后端批量清洗与新 SKU 建档。
+ * 覆盖导入前全量预检所有待导行，确保第 2..N 片不存在非法脏行，避免清空旧数据后中途失败。
+ */
+const prevalidateRowsForOverwrite = (rows: string[][]): string | null => {
+  const headers = parsedHeaders.value
+  const dateIdx = headers.indexOf(userMapping.saleDate || '')
+  const nameIdx = headers.indexOf(userMapping.productName || '')
+  const qtyIdx = headers.indexOf(userMapping.quantity || '')
+  const revIdx = headers.indexOf(userMapping.revenue || '')
+  const priceIdx = headers.indexOf(userMapping.unitPrice || '')
+  const costIdx = headers.indexOf(userMapping.costAmount || '')
+
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]
+    const rowNo = i + 1
+    if (dateIdx < 0 || parseDateTimestamp(row[dateIdx] || '') === null) {
+      return `第 ${rowNo} 行日期无效（${row[dateIdx] || '空'}）`
+    }
+    if (nameIdx < 0 || !(row[nameIdx] || '').trim()) {
+      return `第 ${rowNo} 行商品名称为空`
+    }
+    const qtyRaw = qtyIdx >= 0 ? (row[qtyIdx] || '').replace(/,/g, '').trim() : ''
+    const qty = Math.round(Number(qtyRaw))
+    if (!qtyRaw || !Number.isFinite(qty) || qty <= 0 || qty > MAX_ORDER_QTY) {
+      return `第 ${rowNo} 行销售数量非法或越界（${row[qtyIdx] || '空'}）`
+    }
+    const rev = revIdx >= 0 ? parseMoneyValue(row[revIdx] || '') : null
+    const price = priceIdx >= 0 ? parseMoneyValue(row[priceIdx] || '') : null
+    const effectiveRev = rev !== null && rev > 0 ? rev : price !== null && price > 0 ? price * qty : null
+    if (effectiveRev === null || effectiveRev > MAX_MONEY_VALUE) {
+      return `第 ${rowNo} 行金额/单价无效或超过上限（99,999,999.99）`
+    }
+    if (costIdx >= 0 && (row[costIdx] || '').trim()) {
+      const cost = parseMoneyValue(row[costIdx] || '')
+      if (cost === null || cost < 0 || cost > MAX_MONEY_VALUE) {
+        return `第 ${rowNo} 行成本金额无效或超过上限`
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * Step 2 -> Step 3：按 5,000 行自动分片流式提交后端（支持 10 万+ 行全量入库并归入同一导入批次）。
  */
 const handleConfirmImport = async () => {
   if (!userMapping.saleDate || !userMapping.productName || !userMapping.quantity) {
@@ -848,10 +993,22 @@ const handleConfirmImport = async () => {
     return
   }
 
+  const { selectedRows, referenceMaxDate } = prepareRowsForChunkedSubmit()
+  if (!selectedRows.length) {
+    ElMessage.warning('当前筛选范围内没有可导入的数据行')
+    return
+  }
+
   if (importOptions.clearExisting) {
+    // 覆盖清空前先在浏览器侧完成全量预检，杜绝后半段分片报错导致旧库已被清空
+    const badRowMsg = prevalidateRowsForOverwrite(selectedRows)
+    if (badRowMsg) {
+      ElMessage.error(`整文件校验未通过（${badRowMsg}），已中止覆盖导入。请先修正原表或关闭「导入前清空当前门店旧数据」开关。`)
+      return
+    }
     try {
       await ElMessageBox.confirm(
-        '您已开启「导入前清空当前门店旧数据」，本次导入将永久覆盖当前门店原有订单与商品主数据（不影响其他门店；被覆盖清空的历史旧流水无法通过后续撤销批次恢复）。是否继续？',
+        `您已开启「导入前清空当前门店旧数据」，本次将覆盖导入 ${selectedRows.length.toLocaleString()} 行流水并清空当前门店原有订单与商品（不影响其他门店）。是否继续？`,
         '确认覆盖当前门店数据',
         { type: 'warning', confirmButtonText: '确认覆盖并导入', cancelButtonText: '取消' }
       )
@@ -860,25 +1017,103 @@ const handleConfirmImport = async () => {
     }
   }
 
+  const headers = parsedHeaders.value
+  const activeCols = Array.from(
+    new Set(Object.values(userMapping).filter((c) => Boolean(c && c.trim())))
+  )
+  const activeIndexes = activeCols.map((col) => ({ col, idx: headers.indexOf(col) })).filter((x) => x.idx >= 0)
+
+  const totalChunks = Math.ceil(selectedRows.length / CHUNK_SIZE)
+  importProgress.currentChunk = 0
+  importProgress.totalChunks = totalChunks
+  importProgress.processedRows = 0
+  importProgress.totalRows = selectedRows.length
+  importProgress.importedRows = 0
+
   importingMapped.value = true
+  const startAt = performance.now()
+  let activeBatchId: number | null = null
+  const aggregated = {
+    batchId: null as number | null,
+    fileName: parsedFileName.value,
+    totalRows: 0,
+    importedRows: 0,
+    newSkuCount: 0,
+    derivedRevenueRows: 0,
+    estimatedCostRows: 0,
+    duplicateSkippedRows: 0,
+    skippedRows: 0,
+    alignedDateRange: '',
+    elapsedMs: 0,
+    errorSamples: [] as string[]
+  }
+
   try {
-    const payloadRows = sliceRowsForSubmit()
-    importReport.value = await api.importMappedData({
-      fileName: parsedFileName.value,
-      mapping: { ...userMapping },
-      options: {
-        alignDatesToRecent: importOptions.alignDatesToRecent,
-        clearExisting: importOptions.clearExisting,
-        defaultCostRatePct: importOptions.defaultCostRatePct,
-        costMode: importOptions.costMode
-      },
-      rows: payloadRows
-    })
+    for (let chunkIdx = 0; chunkIdx < totalChunks; chunkIdx++) {
+      importProgress.currentChunk = chunkIdx + 1
+      const slice = selectedRows.slice(chunkIdx * CHUNK_SIZE, (chunkIdx + 1) * CHUNK_SIZE)
+      const chunkPayload = slice.map((row) => {
+        const obj: Record<string, string> = {}
+        for (const { col, idx } of activeIndexes) {
+          obj[col] = row[idx] ?? ''
+        }
+        return obj
+      })
+
+      const res = await api.importMappedData({
+        fileName: parsedFileName.value,
+        mapping: { ...userMapping },
+        options: {
+          alignDatesToRecent: importOptions.alignDatesToRecent,
+          clearExisting: importOptions.clearExisting && chunkIdx === 0,
+          defaultCostRatePct: importOptions.defaultCostRatePct,
+          costMode: importOptions.costMode,
+          appendBatchId: activeBatchId ?? undefined,
+          isFinalChunk: chunkIdx === totalChunks - 1,
+          referenceMaxDate
+        },
+        rows: chunkPayload
+      })
+
+      if (res?.batchId) {
+        activeBatchId = Number(res.batchId)
+        aggregated.batchId = activeBatchId
+      }
+      aggregated.totalRows += Number(res?.totalRows || 0)
+      aggregated.importedRows += Number(res?.importedRows || 0)
+      aggregated.newSkuCount += Number(res?.newSkuCount || 0)
+      aggregated.derivedRevenueRows += Number(res?.derivedRevenueRows || 0)
+      aggregated.estimatedCostRows += Number(res?.estimatedCostRows || 0)
+      aggregated.duplicateSkippedRows += Number(res?.duplicateSkippedRows || 0)
+      aggregated.skippedRows += Number(res?.skippedRows || 0)
+      if (res?.alignedDateRange) {
+        aggregated.alignedDateRange = res.alignedDateRange
+      }
+      if (Array.isArray(res?.errorSamples)) {
+        for (const msg of res.errorSamples) {
+          if (aggregated.errorSamples.length < 5) {
+            aggregated.errorSamples.push(msg)
+          }
+        }
+      }
+
+      importProgress.processedRows = Math.min(selectedRows.length, (chunkIdx + 1) * CHUNK_SIZE)
+      importProgress.importedRows = aggregated.importedRows
+    }
+
+    aggregated.elapsedMs = Math.max(1, Math.round(performance.now() - startAt))
+    importReport.value = aggregated
     currentStep.value = 3
-    ElMessage.success(`成功清洗并入库 ${importReport.value.importedRows} 条订单流水`)
+    ElMessage.success(`成功清洗并入库 ${aggregated.importedRows.toLocaleString()} 条订单流水`)
     await Promise.all([loadBatches(), syncCurrentStoreAlertBadge()])
   } catch (err: any) {
-    ElMessage.error(err?.message || '批量清洗入库失败')
+    const partialTip = activeBatchId
+      ? `（已写入前序分片至批次 #${activeBatchId}，可在下方批次列表一键撤销）`
+      : ''
+    ElMessage.error((err?.message || '批量清洗入库失败') + partialTip)
+    if (activeBatchId) {
+      await loadBatches()
+    }
   } finally {
     importingMapped.value = false
   }
@@ -1385,7 +1620,96 @@ onMounted(() => {
 
 .f-dot.blue { background: #2563eb; }
 .f-dot.purple { background: #8b5cf6; }
+.f-dot.green { background: #16a34a; }
 .f-dot.red { background: #ef4444; }
+
+.chunk-progress-box {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(239, 246, 255, 0.82);
+  border: 1px solid rgba(37, 99, 235, 0.2);
+  margin-bottom: 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.chunk-progress-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  font-size: 12.5px;
+  color: #1e3a8a;
+}
+
+.store-overview-name {
+  font-size: 13px;
+  color: var(--ink-secondary);
+  margin: 0 0 12px;
+}
+
+.store-overview-name strong {
+  color: var(--ink-primary);
+}
+
+.store-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.store-kpi-item {
+  padding: 10px 8px;
+  border-radius: 12px;
+  background: rgba(248, 250, 252, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.16);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  text-align: center;
+}
+
+.sk-label {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.sk-val {
+  font-size: 17px;
+  font-weight: 800;
+  color: var(--ink-primary);
+}
+
+.store-range-pill {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: 10px;
+  background: rgba(241, 245, 249, 0.85);
+  font-size: 12px;
+  color: var(--ink-secondary);
+  margin-bottom: 16px;
+}
+
+.sr-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sr-dot.is-live {
+  background: #16a34a;
+  box-shadow: 0 0 6px rgba(22, 163, 74, 0.55);
+}
+
+.sr-dot.is-empty {
+  background: #94a3b8;
+}
 
 .reset-btn {
   height: 42px;
