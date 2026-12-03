@@ -166,8 +166,20 @@
           </div>
 
           <div class="strategy-card">
-            <div class="sub-head">定制定价与满减组合策略（后端确定性核算）</div>
-            <p>{{ currentResult.campaign.discountStrategy }}</p>
+            <div class="sub-head">
+              <span>推荐定价与套餐方案</span>
+              <span class="pill-badge pill-green">系统自动守底核算</span>
+            </div>
+            <div class="strategy-lines">
+              <div
+                v-for="(line, idx) in strategyLines"
+                :key="idx"
+                class="strategy-line"
+              >
+                <span class="strategy-tag">{{ line.label }}</span>
+                <span class="strategy-text">{{ line.body }}</span>
+              </div>
+            </div>
           </div>
 
           <div class="copy-card">
@@ -239,6 +251,23 @@ const generating = ref(false)
 const currentResult = ref<any>(null)
 
 const storeMarginThreshold = computed(() => Number(currentStore.value?.marginThreshold ?? 25))
+
+// 将定价策略按行拆分为清晰要点，去除满屏方括号，方便店长一眼看懂
+const strategyLines = computed(() => {
+  const raw = String(currentResult.value?.campaign?.discountStrategy || '').trim()
+  if (!raw) return []
+  return raw
+    .split(/\n+/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .map((line, idx) => {
+      const m = line.match(/^([^：:]{2,8})[：:]\s*(.+)$/)
+      if (m) {
+        return { label: m[1], body: m[2] }
+      }
+      return { label: idx === 0 ? '单品建议' : '套餐建议', body: line }
+    })
+})
 
 const goalOptions = [
   { label: '清滞销', value: '清滞销' },
@@ -564,15 +593,40 @@ onMounted(() => {
 .strategy-card {
   padding: 16px 18px;
   border-radius: 14px;
-  background: rgba(220, 252, 231, 0.6);
-  border: 1px solid rgba(255, 255, 255, 0.7);
+  background: rgba(220, 252, 231, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.72);
   margin-bottom: 14px;
 }
 
-.strategy-card p {
+.strategy-lines {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.strategy-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
   font-size: 13.5px;
   color: #166534;
   line-height: 1.65;
+}
+
+.strategy-tag {
+  flex-shrink: 0;
+  margin-top: 2px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: rgba(22, 163, 74, 0.14);
+  color: #15803d;
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.strategy-text {
+  flex: 1;
+  min-width: 0;
 }
 
 .sub-head {

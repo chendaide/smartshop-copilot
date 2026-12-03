@@ -150,6 +150,7 @@ public class MarketingService {
         }
         prompt.append("后端已精确核算的定价格局（文案中涉及价格必须严格一致，禁止擅自改价）：\n");
         prompt.append(discountStrategy).append("\n");
+        prompt.append("注意：营销目标（如“清滞销”）仅供内部运营参考，严禁在面向顾客的推广文案中直接出现“清滞销”等内部字眼。\n");
         prompt.append("请直接输出一段可直接复制发布的高转化营销推广文案（150~260字，包含吸引眼球的标题、贴合品类的卖点、准确优惠价与行动号召，以及 3 个话题标签）。");
 
         MaasClient.CallResult maasCall = maasClient.chatWithMeta(
@@ -606,12 +607,12 @@ public class MarketingService {
 
         if (belowMarginRedline && bundle != null) {
             return String.format(
-                    "【保毛利组合策略】「%s」单品毛利率仅 %.1f%%（低于门店 %.1f%% 警戒红线），单品维持原价 ¥%.2f 严禁直降；"
-                            + "推荐在「%s」推出「%s + %s」组合套餐：原价 ¥%.2f → 活动价 ¥%.2f（立减 ¥%.2f），"
-                            + "组合成本 ¥%.2f，折后毛利 ¥%.2f，综合毛利率稳定在 %.1f%%。",
+                    "单品建议：%s 当前毛利率仅 %.1f%%，低于门店 %.1f%% 红线，建议维持原价 ¥%.2f 不单独打折。\n"
+                            + "套餐建议：在 %s 搭配 %s 推出双品套餐，原价 ¥%.2f、套餐价 ¥%.2f，顾客立省 ¥%.2f；"
+                            + "组合成本 ¥%.2f，单套实赚 ¥%.2f，综合毛利率提升至 %.1f%%。",
                     target.getProductName(), marginPct.doubleValue(), marginThresholdPct.doubleValue(),
                     target.getUnitPrice().doubleValue(), channel,
-                    bundle.get("anchorProductName"), target.getProductName(),
+                    bundle.get("anchorProductName"),
                     ((BigDecimal) bundle.get("bundleOriginalPrice")).doubleValue(),
                     ((BigDecimal) bundle.get("bundlePromoPrice")).doubleValue(),
                     ((BigDecimal) bundle.get("bundleDiscountAmount")).doubleValue(),
@@ -623,8 +624,8 @@ public class MarketingService {
 
         if (belowMarginRedline) {
             return String.format(
-                    "【毛利红线守护策略】「%s」当前毛利率 %.1f%%（低于门店 %.1f%% 红线），严禁单品打折；"
-                            + "建议在「%s」保持原价 ¥%.2f，优先通过原料降本或与高毛利主品捆绑销售拉升整单毛利。",
+                    "单品建议：%s 当前毛利率仅 %.1f%%，低于门店 %.1f%% 红线，建议在 %s 维持原价 ¥%.2f 不打折。\n"
+                            + "优化方向：优先通过原料降本或搭配店里高毛利招牌菜组成套餐，拉升整单利润。",
                     target.getProductName(), marginPct.doubleValue(), marginThresholdPct.doubleValue(),
                     channel, target.getUnitPrice().doubleValue()
             );
@@ -632,15 +633,15 @@ public class MarketingService {
 
         StringBuilder sb = new StringBuilder();
         sb.append(String.format(
-                "【%s守底定价策略】「%s」原价 ¥%.2f → 「%s」单品安全活动价 ¥%.1f（成本 ¥%.2f，折后毛利率 %.1f%%，守住门店 %.1f%% 毛利红线）。",
-                goal, target.getProductName(), target.getUnitPrice().doubleValue(), channel,
+                "单品建议：%s 原价 ¥%.2f，%s 建议促销价 ¥%.1f；扣除 ¥%.2f 成本后毛利率 %.1f%%，稳守门店 %.1f%% 红线。",
+                target.getProductName(), target.getUnitPrice().doubleValue(), channel,
                 promoPrice.doubleValue(), target.getUnitCost().doubleValue(),
                 promoMarginPct.doubleValue(), marginThresholdPct.doubleValue()
         ));
         if (bundle != null) {
             sb.append(String.format(
-                    " 同步推荐「%s + %s」连带套餐：原价 ¥%.2f → 套餐价 ¥%.2f（立减 ¥%.2f，综合毛利率 %.1f%%）。",
-                    bundle.get("anchorProductName"), target.getProductName(),
+                    "\n套餐建议：同步推荐搭配 %s 组连带套餐，原价 ¥%.2f、套餐价 ¥%.2f，顾客立省 ¥%.2f，综合毛利率可达 %.1f%%。",
+                    bundle.get("anchorProductName"),
                     ((BigDecimal) bundle.get("bundleOriginalPrice")).doubleValue(),
                     ((BigDecimal) bundle.get("bundlePromoPrice")).doubleValue(),
                     ((BigDecimal) bundle.get("bundleDiscountAmount")).doubleValue(),
@@ -658,40 +659,46 @@ public class MarketingService {
             boolean belowMarginRedline,
             Map<String, Object> bundle) {
 
+        String customerFacingTheme = switch (goal) {
+            case "清滞销" -> "今日限时鲜享特惠";
+            case "拉新客" -> "新客到店尝鲜福利";
+            default -> "老客专属宠粉回馈";
+        };
+
         boolean useBundlePitch = belowMarginRedline && bundle != null;
         String offerHeadline = useBundlePitch
-                ? String.format("「%s + %s」超值组合原价 ¥%.2f，限时套餐价仅 ¥%.2f（立省 ¥%.2f）",
+                ? String.format("%s + %s 超值双品套餐原价 ¥%.2f，限时套餐价仅 ¥%.2f，立省 ¥%.2f",
                 bundle.get("anchorProductName"), p.getProductName(),
                 ((BigDecimal) bundle.get("bundleOriginalPrice")).doubleValue(),
                 ((BigDecimal) bundle.get("bundlePromoPrice")).doubleValue(),
                 ((BigDecimal) bundle.get("bundleDiscountAmount")).doubleValue())
-                : String.format("「%s」原价 ¥%.2f，限时福利价仅 ¥%.1f",
+                : String.format("%s 原价 ¥%.2f，限时福利价仅 ¥%.1f",
                 p.getProductName(), p.getUnitPrice().doubleValue(), promoPrice.doubleValue());
 
         if ("抖音短视频".equals(channel)) {
             return String.format("""
-                    【镜头 1（前 3 秒吸睛）】特写镜头对准刚出品的「%s」：附近吃货先别划走！店里今天围绕「%s」放出真优惠！
-                    【镜头 2（精确福利）】%s，新鲜现做、用料扎实，算下来比单点划算一大截！
-                    【镜头 3（行动号召）】点击左下角门店团购定位直接囤券，支持随时退过期退，今日限量供应先到先得！
+                    【镜头 1 · 前 3 秒吸睛】特写镜头对准刚出炉的 %s：附近吃货先别划走！店里今天开启%s！
+                    【镜头 2 · 清晰福利】%s，每日新鲜现做、分量扎实，性价比直接拉满！
+                    【镜头 3 · 行动号召】点击左下角门店团购定位直接囤券，支持随时退过期退，今日限量供应先到先得！
                     #宝藏小店 #本地美食推荐 #%s
-                    """, p.getProductName(), goal, offerHeadline, p.getProductName());
+                    """, p.getProductName(), customerFacingTheme, offerHeadline, p.getProductName());
         }
         if ("微信社群".equals(channel)) {
             return String.format("""
-                    【老客专属福利｜今日限时】
-                    群里各位朋友大家好！门店今日围绕「%s」开启老客专享活动：
+                    【%s｜今日限时】
+                    群里各位朋友大家好！门店今天给大家准备了专享小福利：
                     - %s；
-                    - 门店每日新鲜备料，支持到店堂食与小程序提前下单免排队；
+                    - 每日新鲜备料现做，支持到店堂食与小程序提前下单免排队；
                     - 活动仅限今日营业时间内有效，群内回复“1”可提前为您预留！
-                    """, goal, offerHeadline);
+                    """, customerFacingTheme, offerHeadline);
         }
         return String.format("""
-                【限时人气特惠】%s
-                - 围绕「%s」打造的门店诚意福利，每日新鲜备料、品质在线；
+                【%s】%s
+                - 门店诚意人气福利，每日新鲜备料、口味在线；
                 - 支持堂食与到店自提，未核销自动退，放心囤券无负担；
-                - 点击下方“立即抢购”锁定今日名额！
+                - 点击下方“立即抢购”锁定今日优惠名额！
                 #美团高分好店 #今日必点 #%s
-                """, offerHeadline, goal, p.getCategory());
+                """, customerFacingTheme, offerHeadline, p.getCategory());
     }
 
     private BigDecimal calcMarginPct(BigDecimal price, BigDecimal cost) {
