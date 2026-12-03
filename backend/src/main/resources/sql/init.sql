@@ -111,6 +111,7 @@ CREATE TABLE sales_order (
     UNIQUE KEY uk_store_row_fp (store_id, row_fingerprint),
     KEY idx_store_date (store_id, sale_date),
     KEY idx_store_sku_date (store_id, sku_code, sale_date),
+    KEY idx_store_order_no (store_id, order_no),
     KEY idx_store_batch (store_id, batch_id),
     KEY idx_sale_date (sale_date),
     KEY idx_channel (channel)

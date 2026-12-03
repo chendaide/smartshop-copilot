@@ -280,6 +280,34 @@ public interface SalesOrderMapper extends BaseMapper<SalesOrder> {
                                                    @Param("endDate") LocalDate endDate);
 
     /**
+     * 查询与目标商品在同一订单（order_no）中真实共同购买频次最高的其他 SKU（购物篮同单共现关联，用于智能组合搭售）。
+     */
+    @Select("""
+            SELECT
+                b.sku_code AS skuCode,
+                COUNT(DISTINCT b.order_no) AS coOrderCount
+            FROM sales_order b
+            JOIN (
+                SELECT DISTINCT order_no
+                FROM sales_order
+                WHERE store_id = #{storeId}
+                  AND sku_code = #{targetSkuCode}
+                  AND sale_date BETWEEN #{startDate} AND #{endDate}
+                LIMIT 1500
+            ) a ON b.order_no = a.order_no
+            WHERE b.store_id = #{storeId}
+              AND b.sale_date BETWEEN #{startDate} AND #{endDate}
+              AND b.sku_code <> #{targetSkuCode}
+            GROUP BY b.sku_code
+            ORDER BY coOrderCount DESC
+            LIMIT 30
+            """)
+    List<Map<String, Object>> selectCoPurchasedSkus(@Param("storeId") Long storeId,
+                                                    @Param("targetSkuCode") String targetSkuCode,
+                                                    @Param("startDate") LocalDate startDate,
+                                                    @Param("endDate") LocalDate endDate);
+
+    /**
      * 当用户在「商品成本」中调整某 SKU 的单位成本时，同步重算当前门店该 SKU 历史订单成本与毛利，
      * 使经营大屏四象限毛利率矩阵与低毛利告警立即反映真实调价/调成本结果。
      */

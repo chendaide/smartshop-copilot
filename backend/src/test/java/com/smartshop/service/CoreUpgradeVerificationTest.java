@@ -224,6 +224,119 @@ class CoreUpgradeVerificationTest {
     }
 
     @Test
+    @SuppressWarnings("unchecked")
+    void marketingBundleShouldExcludeRiceAccessoriesAndPreferCoPurchasedOrComplementaryDish() {
+        StoreProductMapper productMapper = mock(StoreProductMapper.class);
+        MarketingCampaignMapper campaignMapper = mock(MarketingCampaignMapper.class);
+        StoreInfoMapper storeInfoMapper = mock(StoreInfoMapper.class);
+        AnomalyAlertMapper alertMapper = mock(AnomalyAlertMapper.class);
+        SalesOrderMapper orderMapper = mock(SalesOrderMapper.class);
+        MaasClient maasClient = mock(MaasClient.class);
+
+        StoreInfo chineseStore = new StoreInfo();
+        chineseStore.setId(3L);
+        chineseStore.setStoreName("川味小馆");
+        chineseStore.setIndustryType("中式正餐");
+        chineseStore.setMarginThreshold(new BigDecimal("25.00"));
+
+        StoreProduct soda = new StoreProduct();
+        soda.setStoreId(3L);
+        soda.setSkuCode("DRK001");
+        soda.setProductName("北冰洋汽水");
+        soda.setCategory("酒水饮料");
+        soda.setUnitPrice(new BigDecimal("5.00"));
+        soda.setUnitCost(new BigDecimal("2.75"));
+        soda.setStatus(1);
+
+        StoreProduct plainRice = new StoreProduct();
+        plainRice.setStoreId(3L);
+        plainRice.setSkuCode("ST001");
+        plainRice.setProductName("白饭/小碗");
+        plainRice.setCategory("主食");
+        plainRice.setUnitPrice(new BigDecimal("0.50"));
+        plainRice.setUnitCost(new BigDecimal("0.10"));
+        plainRice.setStatus(1);
+
+        StoreProduct tableware = new StoreProduct();
+        tableware.setStoreId(3L);
+        tableware.setSkuCode("ACC001");
+        tableware.setProductName("消毒餐具");
+        tableware.setCategory("餐具耗材");
+        tableware.setUnitPrice(new BigDecimal("2.00"));
+        tableware.setUnitCost(new BigDecimal("0.50"));
+        tableware.setStatus(1);
+
+        StoreProduct friedRice = new StoreProduct();
+        friedRice.setStoreId(3L);
+        friedRice.setSkuCode("MAIN002");
+        friedRice.setProductName("扬州炒饭");
+        friedRice.setCategory("招牌主食");
+        friedRice.setUnitPrice(new BigDecimal("22.00"));
+        friedRice.setUnitCost(new BigDecimal("7.00"));
+        friedRice.setStatus(1);
+
+        StoreProduct grilledFish = new StoreProduct();
+        grilledFish.setStoreId(3L);
+        grilledFish.setSkuCode("MAIN001");
+        grilledFish.setProductName("招牌香辣烤鱼");
+        grilledFish.setCategory("热菜硬菜");
+        grilledFish.setUnitPrice(new BigDecimal("68.00"));
+        grilledFish.setUnitCost(new BigDecimal("26.00"));
+        grilledFish.setStatus(1);
+
+        when(productMapper.selectList(any())).thenReturn(List.of(plainRice, tableware, soda, friedRice, grilledFish));
+        when(storeInfoMapper.selectById(3L)).thenReturn(chineseStore);
+        when(orderMapper.selectMaxSaleDate(3L)).thenReturn(LocalDate.of(2026, 8, 31));
+        when(orderMapper.selectSkuMatrix(eq(3L), any(), any())).thenReturn(List.of(
+                Map.of("skuCode", "ST001", "totalQuantity", 980L),
+                Map.of("skuCode", "ACC001", "totalQuantity", 850L),
+                Map.of("skuCode", "MAIN002", "totalQuantity", 90L),
+                Map.of("skuCode", "MAIN001", "totalQuantity", 120L)
+        ));
+        when(orderMapper.selectCoPurchasedSkus(eq(3L), eq("DRK001"), any(), any())).thenReturn(List.of(
+                Map.of("skuCode", "ST001", "coOrderCount", 120L),
+                Map.of("skuCode", "MAIN001", "coOrderCount", 35L)
+        ));
+        when(maasClient.isRealMode()).thenReturn(false);
+        when(maasClient.chatWithMeta(anyString(), anyString(), anyDouble())).thenReturn(MaasClient.CallResult.mock());
+
+        MarketingService marketingService = new MarketingService(
+                productMapper, campaignMapper, storeInfoMapper, alertMapper, orderMapper, maasClient);
+
+        // 验证纯白饭/餐具会被屏蔽，而正经炒饭不会被误杀
+        assertTrue(marketingService.isNonAnchorAccessory(plainRice));
+        assertTrue(marketingService.isNonAnchorAccessory(tableware));
+        assertFalse(marketingService.isNonAnchorAccessory(friedRice));
+
+        UserContext.set(1L, "owner", 3L, UserContext.ROLE_OWNER);
+
+        // 1. 规则 + 真实同单共现模式：绝不会配白饭/餐具，而是精准匹配同单共现的「招牌香辣烤鱼」
+        Map<String, Object> res = marketingService.generateCampaign("DRK001", "清滞销", "美团团购");
+        Map<String, Object> breakdown = (Map<String, Object>) res.get("pricingBreakdown");
+        Map<String, Object> bundle = (Map<String, Object>) breakdown.get("bundle");
+        assertNotNull(bundle);
+        assertEquals("MAIN001", bundle.get("anchorSkuCode"));
+        assertEquals("招牌香辣烤鱼", bundle.get("anchorProductName"));
+        assertEquals("CO_PURCHASE", bundle.get("selectionSource"));
+        assertEquals(35L, bundle.get("coOrderCount"));
+
+        // 2. 真实 MaaS 模式下：模型从后端高毛利白名单中按餐饮常识拍板选品，后端仍确定性锁死价格与毛利
+        when(maasClient.isRealMode()).thenReturn(true);
+        when(maasClient.chatWithMeta(anyString(), anyString(), eq(0.2)))
+                .thenReturn(MaasClient.CallResult.success(
+                        "{\"skuCode\":\"MAIN002\",\"reason\":\"经典炒饭配冰镇北冰洋，工作餐解腻又管饱\"}", 90L));
+        when(maasClient.chatWithMeta(anyString(), anyString(), eq(0.7)))
+                .thenReturn(MaasClient.CallResult.success("【人气工作餐】扬州炒饭+北冰洋汽水限时特惠！", 180L));
+
+        Map<String, Object> aiRes = marketingService.generateCampaign("DRK001", "清滞销", "美团团购");
+        Map<String, Object> aiBundle = (Map<String, Object>) ((Map<String, Object>) aiRes.get("pricingBreakdown")).get("bundle");
+        assertEquals("MAIN002", aiBundle.get("anchorSkuCode"));
+        assertEquals("MAAS_SMART", aiBundle.get("selectionSource"));
+        assertTrue(String.valueOf(aiBundle.get("pairingReason")).contains("工作餐"));
+        assertEquals("REAL_MAAS", aiRes.get("engineMode"));
+    }
+
+    @Test
     void maasRuntimeStatusAndRedisAutoRecoverShouldReflectRealHealth() {
         MaasRuntimeStatusHolder maasHolder = new MaasRuntimeStatusHolder();
         assertEquals(MaasRuntimeStatusHolder.RuntimeState.MOCK, maasHolder.resolveRuntimeState(false));

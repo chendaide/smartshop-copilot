@@ -142,6 +142,27 @@
                 <strong class="profit-val">¥ {{ currentResult.pricingBreakdown.bundle.bundleProfit }}</strong>
               </div>
             </div>
+            <div v-if="currentResult.pricingBreakdown.bundle.pairingReason" class="bundle-reason">
+              <span
+                class="pill-badge"
+                :class="
+                  currentResult.pricingBreakdown.bundle.selectionSource === 'MAAS_SMART'
+                    ? 'pill-lavender'
+                    : currentResult.pricingBreakdown.bundle.selectionSource === 'CO_PURCHASE'
+                      ? 'pill-green'
+                      : 'pill-amber'
+                "
+              >
+                {{
+                  currentResult.pricingBreakdown.bundle.selectionSource === 'MAAS_SMART'
+                    ? 'AI 餐饮搭配推荐'
+                    : currentResult.pricingBreakdown.bundle.selectionSource === 'CO_PURCHASE'
+                      ? `真实同单共现 ${currentResult.pricingBreakdown.bundle.coOrderCount} 次`
+                      : '跨品类互补优选'
+                }}
+              </span>
+              <span class="bundle-reason-text">{{ currentResult.pricingBreakdown.bundle.pairingReason }}</span>
+            </div>
           </div>
 
           <div class="strategy-card">
@@ -522,6 +543,22 @@ onMounted(() => {
 
 .bundle-metrics .profit-val {
   color: #15803d;
+}
+
+.bundle-reason {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(59, 130, 246, 0.22);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bundle-reason-text {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.5;
 }
 
 .strategy-card {
