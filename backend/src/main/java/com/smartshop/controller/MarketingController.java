@@ -25,14 +25,15 @@ public class MarketingController {
     private final MarketingService marketingService;
 
     /**
-     * 为指定商品生成定价策略与渠道推广文案。
+     * 为指定商品生成定价策略与渠道推广文案（支持可选指定搭售搭档 anchorSkuCode）。
      */
     @PostMapping("/generate")
     public ApiResponse<Map<String, Object>> generate(@RequestBody(required = false) MarketingRequest request) {
         String skuCode = request != null ? request.getSkuCode() : null;
         String goal = request != null ? request.getCampaignGoal() : "清滞销";
         String channel = request != null ? request.getChannel() : "美团团购";
-        return ApiResponse.ok(marketingService.generateCampaign(skuCode, goal, channel));
+        String anchorSkuCode = request != null ? request.getAnchorSkuCode() : null;
+        return ApiResponse.ok(marketingService.generateCampaign(skuCode, goal, channel, anchorSkuCode));
     }
 
     /**
@@ -51,5 +52,7 @@ public class MarketingController {
         private String campaignGoal;
         /** 投放渠道（美团团购/抖音短视频/微信社群）。 */
         private String channel;
+        /** 可选：老板手动指定或一键切换的套餐搭档 SKU 编码。 */
+        private String anchorSkuCode;
     }
 }

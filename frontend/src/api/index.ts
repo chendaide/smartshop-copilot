@@ -171,7 +171,11 @@ export const api = {
   getRestockHistory: (): Promise<any[]> => http.get('/restock/history'),
 
   /** 模块3：一键 AI 营销方案 */
-  generateMarketing: (payload: { skuCode: string; campaignGoal: string; channel: string }): Promise<any> =>
-    http.post('/marketing/generate', payload),
+  generateMarketing: (payload: {
+    skuCode: string
+    campaignGoal: string
+    channel: string
+    anchorSkuCode?: string
+  }): Promise<any> => http.post('/marketing/generate', payload),
   getMarketingList: (): Promise<any[]> => http.get('/marketing/list')
 }

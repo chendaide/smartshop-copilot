@@ -22,14 +22,16 @@ import org.springframework.util.StringUtils;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.LocalDate;
+import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
-import java.util.regex.Matcher;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -55,15 +57,38 @@ public class MarketingService {
     );
 
     private static final Pattern DRINK_ROLE_PATTERN = Pattern.compile(
-            "(?i)(饮品|茶饮|咖啡|酒水|啤酒|白酒|红酒|汽水|可乐|雪碧|芬达|北冰洋|王老吉|加多宝|果汁|奶茶|拿铁|美式|摩卡|"
-                    + "柠檬茶|果茶|酸梅汤|豆浆|椰汁|椰奶|苏打|矿泉水|饮料|鲜榨|"
+            "(?i)(饮品|茶饮|咖啡|酒水|啤酒|白酒|红酒|干红|洋酒|精酿|果啤|汽水|可乐|雪碧|芬达|北冰洋|大窑|王老吉|加多宝|凉茶|"
+                    + "果汁|奶茶|拿铁|美式|摩卡|柠檬茶|果茶|酸梅汤|豆浆|豆奶|椰汁|椰奶|杏仁露|核桃露|苏打|矿泉水|饮料|鲜榨|杨枝甘露|"
                     + "\\b(coffee|tea|drink|beverage|latte|espresso|americano|chai|soda|cola|juice|beer|wine|cocoa)\\b)"
     );
 
-    private static final Pattern DESSERT_SNACK_ROLE_PATTERN = Pattern.compile(
-            "(?i)(甜品|甜点|烘焙|蛋糕|布丁|冰淇淋|雪糕|可颂|面包|蛋挞|曲奇|松饼|小吃|小食|炸鸡|薯条|鸡米花|鸡翅|"
-                    + "凉菜|凉拌|拍黄瓜|花生|毛豆|烤串|串串|春卷|沙拉|果盘|"
-                    + "\\b(bakery|pastry|scone|muffin|croissant|biscotti|cake|dessert|snack|salad|fries|wings)\\b)"
+    private static final Pattern CAFE_TEA_DRINK_PATTERN = Pattern.compile(
+            "(?i)(咖啡|拿铁|美式|摩卡|奶茶|轻乳茶|果茶|柠檬茶|杨枝甘露|芝士茶|乌龙|抹茶|\\b(coffee|tea|latte|espresso|americano|chai|cocoa)\\b)"
+    );
+
+    private static final Pattern GRILL_WESTERN_PATTERN = Pattern.compile(
+            "(?i)(牛排|西冷|菲力|战斧|羊排|烤肉|铁板牛|黑椒牛|披萨|比萨|汉堡|意面|意大利面|焗饭|烤鸡|扒|鹅肝|"
+                    + "\\b(steak|ribeye|sirloin|pizza|burger|pasta|grill|roast)\\b)"
+    );
+
+    private static final Pattern SOUP_BROTH_PATTERN = Pattern.compile(
+            "(?i)(老鸭汤|鸡汤|排骨汤|牛肉汤|羊肉汤|酸辣汤|蛋花汤|紫菜汤|蘑菇汤|罗宋汤|例汤|汤锅|炖汤|银耳羹|海鲜羹|豆腐羹|汤$|羹$|\\b(soup|broth|chowder)\\b)"
+    );
+
+    private static final Pattern COLD_VEG_PATTERN = Pattern.compile(
+            "(?i)(凉拌|凉菜|拍黄瓜|菠菜|生菜|青菜|油麦菜|空心菜|时蔬|木耳|皮蛋|花生米|毛豆|腐竹|海带丝|藕片|口水鸡|夫妻肺片|拌|素菜|清炒时蔬|蒜蓉|"
+                    + "\\b(salad|slaw|veggie|vegetable)\\b)"
+    );
+
+    private static final Pattern STAPLE_MEAL_PATTERN = Pattern.compile(
+            "(?i)(炒饭|盖饭|盖浇饭|卤肉饭|煲仔饭|石锅拌饭|拌饭|牛肉面|酸菜面|拉面|拌面|炒面|炒粉|米粉|河粉|米线|水饺|饺子|馄饨|云吞|包子|馅饼|手抓饼|葱油饼|卷饼|馒头|花卷|粥|"
+                    + "\\b(noodle|ramen|dumpling|rice\\s*bowl|fried\\s*rice|sandwich|wrap)\\b)"
+    );
+
+    private static final Pattern BAKERY_SNACK_PATTERN = Pattern.compile(
+            "(?i)(甜品|甜点|烘焙|蛋糕|巴斯克|慕斯|提拉米苏|布丁|冰淇淋|雪糕|冰粉|可颂|牛角包|面包|蛋挞|曲奇|松饼|小吃|小食|"
+                    + "炸鸡|薯条|鸡米花|鸡翅|鸡块|春卷|锅贴|煎饺|臭豆腐|烤肠|烤串|串串|果盘|水果|"
+                    + "\\b(bakery|pastry|scone|muffin|croissant|biscotti|cake|dessert|snack|fries|wings|tart)\\b)"
     );
 
     private static final BigDecimal MIN_DECENT_ANCHOR_PRICE = new BigDecimal("4.00");
@@ -77,9 +102,16 @@ public class MarketingService {
     private final MaasClient maasClient;
 
     /**
-     * 基于当前门店商品真实售价、成本与门店毛利红线，核算可验证的促销/组合方案并生成推广文案。
+     * 兼容三参调用：自动智能匹配最佳搭档并生成营销方案与文案。
      */
     public Map<String, Object> generateCampaign(String skuCode, String campaignGoal, String channel) {
+        return generateCampaign(skuCode, campaignGoal, channel, null);
+    }
+
+    /**
+     * 基于当前门店商品真实售价、成本与门店毛利红线，核算可验证的促销/组合方案并生成推广文案（支持可选指定搭档 SKU）。
+     */
+    public Map<String, Object> generateCampaign(String skuCode, String campaignGoal, String channel, String anchorSkuCode) {
         Long storeId = UserContext.getStoreId();
         List<StoreProduct> allProducts = storeProductMapper.selectList(
                 new LambdaQueryWrapper<StoreProduct>()
@@ -121,10 +153,21 @@ public class MarketingService {
         BigDecimal promoProfit = promoPrice.subtract(cost).setScale(2, RoundingMode.HALF_UP);
         BigDecimal promoMarginPct = calcMarginPct(promoPrice, cost);
 
-        // 2. 智能筛选当前门店“合理且高毛利”的搭售明星主品（屏蔽白饭/餐具耗材 → 真实同单共现 → 跨品类互补 → 真实 MaaS 拍板），再确定性核算毛利
-        AnchorSelection anchorSelection = pickSmartAnchorProduct(
-                storeId, storeName, industryType, goal, product, allProducts, marginThresholdPct);
-        Map<String, Object> bundleBreakdown = buildBundleBreakdown(product, anchorSelection, marginThresholdPct, goal);
+        // 2. 智能筛选当前门店“风味合拍 + 专属关联度高 + 高毛利”的搭售主品与多风格候选（支持店长手动指定或一键切换）
+        AnchorPlan anchorPlan = pickSmartAnchorPlan(
+                storeId, storeName, industryType, goal, product, allProducts, marginThresholdPct, anchorSkuCode);
+        Map<String, Object> bundleBreakdown = anchorPlan != null
+                ? buildBundleBreakdown(product, anchorPlan.selected(), marginThresholdPct, goal)
+                : null;
+        List<Map<String, Object>> bundleOptions = new ArrayList<>();
+        if (anchorPlan != null && anchorPlan.alternatives() != null) {
+            for (AnchorSelection opt : anchorPlan.alternatives()) {
+                Map<String, Object> optBundle = buildBundleBreakdown(product, opt, marginThresholdPct, goal);
+                if (optBundle != null) {
+                    bundleOptions.add(optBundle);
+                }
+            }
+        }
 
         // 3. 构建精确可核算的定价策略说明
         String discountStrategy = buildVerifiedStrategy(
@@ -189,6 +232,7 @@ public class MarketingService {
         pricingBreakdown.put("singlePromoProfit", promoProfit);
         pricingBreakdown.put("singlePromoMarginPct", promoMarginPct);
         pricingBreakdown.put("bundle", bundleBreakdown);
+        pricingBreakdown.put("bundleOptions", bundleOptions);
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("campaign", campaign);
@@ -258,20 +302,23 @@ public class MarketingService {
     }
 
     /**
-     * 智能筛选当前门店 1 款“合情合理 + 高毛利”的搭售明星主品：
-     * 1. 屏蔽白饭、餐具、纸巾、打包盒、蘸料等低价值辅助耗材；
-     * 2. 优先挖掘真实订单同单共现（老客最常和目标品一起点的菜）；
-     * 3. 结合餐饮跨品类互补打分（饮品配硬菜/小吃，避免白饭配汽水或汽水配汽水）筛出 Top 5 高毛利候选；
-     * 4. 若已接入真实华为云 MaaS，交由大模型从 Top 5 合法白名单中按餐饮常识最终拍板并生成简短搭配理由。
+     * 智能筛选当前门店“风味合拍 + 专属关联度高 + 高毛利”的搭售主品与多风格备选（Top 3）：
+     * 1. 屏蔽纯白饭、餐具、纸巾、打包盒、蘸料等辅助耗材；
+     * 2. 基于历史同单共现计算「提升度 Lift」，专门压制“人人都会点的万金油菜”，只给真正专属搭配加高分；
+     * 3. 通过 7 大餐饮风味角色亲和矩阵（牛排/西餐、重口热菜、主食面饭、汤羹、素菜凉菜、甜点小吃、饮品酒水）
+     *    实现“千菜千搭”（例如牛排优先配饮品/汤/小吃，汽水优先配重口热菜/烤肉，不再盲目全店配凉拌菠菜）；
+     * 4. 筛选不同风格方向的 Top 3 候选供老板一键切换；若已接入华为云 MaaS 则由大模型从多样化白名单中按风味常识最终拍板；
+     * 5. 若店长显式传入 anchorSkuCode，直接尊重店长指定搭档并照样精准核算毛利。
      */
-    private AnchorSelection pickSmartAnchorProduct(
+    private AnchorPlan pickSmartAnchorPlan(
             Long storeId,
             String storeName,
             String industryType,
             String goal,
             StoreProduct target,
             List<StoreProduct> allProducts,
-            BigDecimal marginThresholdPct) {
+            BigDecimal marginThresholdPct,
+            String requestedAnchorSku) {
 
         List<StoreProduct> rawCandidates = allProducts.stream()
                 .filter(p -> !p.getSkuCode().equalsIgnoreCase(target.getSkuCode()))
@@ -286,25 +333,39 @@ public class MarketingService {
                 .toList();
         List<StoreProduct> stage1 = nonAccessory.isEmpty() ? rawCandidates : nonAccessory;
 
-        // 进一步过滤单价过低（< ¥4）的零碎小料/配菜（仅在店里存在其他正经主品时启用）
         List<StoreProduct> decentPrice = stage1.stream()
                 .filter(p -> p.getUnitPrice() != null && p.getUnitPrice().compareTo(MIN_DECENT_ANCHOR_PRICE) >= 0)
                 .toList();
         List<StoreProduct> stage2 = decentPrice.isEmpty() ? stage1 : decentPrice;
 
-        // 2. 拉取近 30 天单品销量与目标商品的真实历史同单共现频次
+        // 2. 拉取近 30 天单品销量、各单品订单数、全店订单总数及目标商品真实同单共现次数（用于计算提升度 Lift）
         Map<String, Long> salesQtyMap = new HashMap<>();
+        Map<String, Long> skuOrderCountMap = new HashMap<>();
         Map<String, Long> coPurchaseMap = new HashMap<>();
+        long totalStoreOrders = 0L;
+
         LocalDate maxDate = salesOrderMapper.selectMaxSaleDate(storeId);
         if (maxDate != null) {
             LocalDate start30 = maxDate.minusDays(29L);
+            Long distinctOrders = salesOrderMapper.selectDistinctOrderCount(storeId, start30, maxDate);
+            if (distinctOrders != null && distinctOrders > 0) {
+                totalStoreOrders = distinctOrders;
+            }
             List<Map<String, Object>> matrix = salesOrderMapper.selectSkuMatrix(storeId, start30, maxDate);
             if (matrix != null) {
                 for (Map<String, Object> row : matrix) {
                     Object sku = row.get("skuCode");
+                    if (sku == null) {
+                        continue;
+                    }
+                    String skuKey = String.valueOf(sku);
                     Object qty = row.get("totalQuantity");
-                    if (sku != null && qty instanceof Number n) {
-                        salesQtyMap.put(String.valueOf(sku), n.longValue());
+                    if (qty instanceof Number n) {
+                        salesQtyMap.put(skuKey, n.longValue());
+                    }
+                    Object ordCnt = row.get("orderCount");
+                    if (ordCnt instanceof Number n) {
+                        skuOrderCountMap.put(skuKey, n.longValue());
                     }
                 }
             }
@@ -321,49 +382,118 @@ public class MarketingService {
             }
         }
 
-        // 3. 优先从高毛利池（>= 红线 + 10%）中选拔，不足时顺次放宽至 >= 红线，最后兜底
-        BigDecimal preferredMarginFloor = marginThresholdPct.add(new BigDecimal("10.0"));
-        List<StoreProduct> highMarginCandidates = stage2.stream()
-                .filter(p -> calcMarginPct(p.getUnitPrice(), p.getUnitCost()).compareTo(preferredMarginFloor) >= 0)
+        // 3. 保持足够丰富的多角色候选池（放宽至 >= 红线 即可进入风味匹配，避免仅因某道凉拌菜毛利 76% 就把所有饮品/热菜筛光）
+        List<StoreProduct> healthyCandidates = stage2.stream()
+                .filter(p -> calcMarginPct(p.getUnitPrice(), p.getUnitCost()).compareTo(marginThresholdPct) >= 0)
                 .toList();
-        List<StoreProduct> pool;
-        if (!highMarginCandidates.isEmpty()) {
-            pool = highMarginCandidates;
-        } else {
-            List<StoreProduct> aboveRedline = stage2.stream()
-                    .filter(p -> calcMarginPct(p.getUnitPrice(), p.getUnitCost()).compareTo(marginThresholdPct) >= 0)
-                    .toList();
-            pool = aboveRedline.isEmpty() ? stage2 : aboveRedline;
+        List<StoreProduct> pool = healthyCandidates.isEmpty() ? stage2 : healthyCandidates;
+
+        // 4. 按「7 大餐饮风味角色亲和 + 购物篮 Lift 提升度 + 合理价位协同 + 温和销量/毛利」综合打分
+        CulinaryRole targetRole = classifyCulinaryRole(target);
+        long targetOrders = skuOrderCountMap.getOrDefault(target.getSkuCode(), 0L);
+        long finalTotalOrders = totalStoreOrders;
+
+        List<ScoredCandidate> ranked = pool.stream()
+                .map(p -> scoreAnchorCandidate(
+                        target, targetRole, p, salesQtyMap, skuOrderCountMap, coPurchaseMap,
+                        targetOrders, finalTotalOrders, marginThresholdPct))
+                .sorted(Comparator.comparingDouble(ScoredCandidate::totalScore).reversed()
+                        .thenComparing(Comparator.comparingDouble(ScoredCandidate::lift).reversed())
+                        .thenComparing(Comparator.comparingLong(ScoredCandidate::coOrderCount).reversed()))
+                .toList();
+
+        // 5. 构建风格多元的候选名单（确保前 5 名覆盖不同餐饮角色，防止 5 个候选清一色全是凉菜或全是同品类）
+        List<ScoredCandidate> diverseTop5 = pickDiverseCandidates(ranked, 5);
+        List<ScoredCandidate> diverseTop3 = diverseTop5.subList(0, Math.min(3, diverseTop5.size()));
+
+        List<AnchorSelection> alternativeSelections = new ArrayList<>();
+        for (ScoredCandidate c : diverseTop3) {
+            alternativeSelections.add(toRuleAnchorSelection(targetRole, c));
         }
 
-        // 4. 综合「真实同单共现 + 餐饮跨品类互补 + 主品价位体面度 + 对数平滑销量 + 毛利优势」打分排序
-        DiningRole targetRole = classifyDiningRole(target);
-        List<ScoredCandidate> ranked = pool.stream()
-                .map(p -> scoreAnchorCandidate(target, targetRole, p, salesQtyMap, coPurchaseMap, marginThresholdPct))
-                .sorted(Comparator.comparingDouble(ScoredCandidate::totalScore).reversed()
-                        .thenComparing(Comparator.comparingLong(ScoredCandidate::coOrderCount).reversed())
-                        .thenComparing(Comparator.comparingLong(ScoredCandidate::salesQty).reversed()))
-                .toList();
+        // 6. 若店长在前端手动指定或一键切换了某款搭档 SKU，优先采用店长选择
+        if (StringUtils.hasText(requestedAnchorSku)) {
+            String normalizedAnchor = requestedAnchorSku.trim();
+            StoreProduct manualProd = rawCandidates.stream()
+                    .filter(p -> normalizedAnchor.equalsIgnoreCase(p.getSkuCode()))
+                    .findFirst()
+                    .orElseThrow(() -> new IllegalArgumentException(
+                            "当前门店不存在指定的套餐搭档编码「" + normalizedAnchor + "」"));
+            ScoredCandidate scoredManual = ranked.stream()
+                    .filter(c -> c.product().getSkuCode().equalsIgnoreCase(manualProd.getSkuCode()))
+                    .findFirst()
+                    .orElseGet(() -> scoreAnchorCandidate(
+                            target, targetRole, manualProd, salesQtyMap, skuOrderCountMap, coPurchaseMap,
+                            targetOrders, finalTotalOrders, marginThresholdPct));
+            String manualReason = String.format("店长自选搭配：%s（搭档毛利率 %.1f%%，后端已守底核算套餐价）",
+                    manualProd.getProductName(), scoredManual.marginPct().doubleValue());
+            AnchorSelection manualSel = new AnchorSelection(
+                    manualProd, manualReason, scoredManual.coOrderCount(), scoredManual.lift(), "MANUAL_PICK");
+            return new AnchorPlan(manualSel, alternativeSelections);
+        }
 
-        List<ScoredCandidate> top5 = ranked.subList(0, Math.min(5, ranked.size()));
-        ScoredCandidate bestRule = top5.get(0);
-
-        // 5. 若已接入真实华为云 MaaS 且存在多个合法候选，让大模型按餐饮常识从 Top 5 白名单中最终拍板
-        if (maasClient.isRealMode() && top5.size() >= 2) {
+        // 7. 若已接入真实华为云 MaaS 且存在多个不同角色合法候选，让大模型按菜品真实口味常识从多样化 Top 5 中拍板
+        if (maasClient.isRealMode() && diverseTop5.size() >= 2) {
             Optional<AnchorSelection> aiPicked = pickBestAnchorWithMaas(
-                    storeName, industryType, goal, target, top5);
+                    storeName, industryType, goal, target, diverseTop5);
             if (aiPicked.isPresent()) {
-                return aiPicked.get();
+                AnchorSelection picked = aiPicked.get();
+                // 把 AI 拍板选中的搭档放到备选列表首位，保持前后端一致
+                List<AnchorSelection> orderedAlts = new ArrayList<>();
+                orderedAlts.add(picked);
+                for (AnchorSelection alt : alternativeSelections) {
+                    if (!alt.product().getSkuCode().equalsIgnoreCase(picked.product().getSkuCode())
+                            && orderedAlts.size() < 3) {
+                        orderedAlts.add(alt);
+                    }
+                }
+                return new AnchorPlan(picked, orderedAlts);
             }
         }
 
-        String source = bestRule.coOrderCount() > 0 ? "CO_PURCHASE" : "COMPLEMENTARY_RULE";
-        String reason = buildRulePairingReason(targetRole, bestRule);
-        return new AnchorSelection(bestRule.product(), reason, bestRule.coOrderCount(), source);
+        AnchorSelection bestSel = alternativeSelections.get(0);
+        return new AnchorPlan(bestSel, alternativeSelections);
     }
 
     /**
-     * 在真实华为云 MaaS 模式下，从后端已通过高毛利与去耗材校验的 Top 5 白名单中选择最符合餐饮常识的搭售主品。
+     * 按“跨餐饮角色多样性优先”挑选 Top N 候选：第一轮每个餐饮角色最多取 1 个最优代表，第二轮再按总分补齐。
+     */
+    private List<ScoredCandidate> pickDiverseCandidates(List<ScoredCandidate> ranked, int limit) {
+        List<ScoredCandidate> result = new ArrayList<>();
+        Set<CulinaryRole> seenRoles = new HashSet<>();
+        Set<String> seenSkus = new HashSet<>();
+
+        // 第一轮：优先每个餐饮角色挑 1 个得分最高的代表（如 1 饮品 + 1 汤品/小吃 + 1 热菜/主食）
+        for (ScoredCandidate c : ranked) {
+            if (result.size() >= limit) {
+                break;
+            }
+            if (seenRoles.add(c.role())) {
+                result.add(c);
+                seenSkus.add(c.product().getSkuCode());
+            }
+        }
+        // 第二轮：若不足 limit 个，按总分从高到低补齐
+        for (ScoredCandidate c : ranked) {
+            if (result.size() >= limit) {
+                break;
+            }
+            if (seenSkus.add(c.product().getSkuCode())) {
+                result.add(c);
+            }
+        }
+        return result;
+    }
+
+    private AnchorSelection toRuleAnchorSelection(CulinaryRole targetRole, ScoredCandidate c) {
+        boolean strongLift = c.coOrderCount() >= 2 && (c.lift() == 0.0 || c.lift() >= 1.15);
+        String source = strongLift ? "CO_PURCHASE" : "COMPLEMENTARY_RULE";
+        String reason = buildRulePairingReason(targetRole, c, strongLift);
+        return new AnchorSelection(c.product(), reason, c.coOrderCount(), c.lift(), source);
+    }
+
+    /**
+     * 在真实华为云 MaaS 模式下，从后端已通过去耗材与多角色筛选的 Top 5 白名单中选择最符合餐饮风味常识的搭售主品。
      */
     private Optional<AnchorSelection> pickBestAnchorWithMaas(
             String storeName,
@@ -376,21 +506,22 @@ public class MarketingService {
             sb.append(String.format("门店：%s（业态：%s），营销目标：%s。\n", storeName, industryType, goal));
             sb.append(String.format("当前要促销的目标商品：%s（品类：%s，售价 ¥%.2f）。\n",
                     target.getProductName(), target.getCategory(), target.getUnitPrice().doubleValue()));
-            sb.append("以下是后端已筛选通过的高毛利合法候选搭档（必须严格从中选择 1 个 skuCode）：\n");
+            sb.append("以下是后端已筛选通过的多方向高毛利合法候选搭档（必须严格从中选择 1 个 skuCode）：\n");
             Map<String, ScoredCandidate> whitelist = new LinkedHashMap<>();
             for (ScoredCandidate c : top5) {
                 StoreProduct p = c.product();
                 whitelist.put(p.getSkuCode().toUpperCase(Locale.ROOT), c);
-                sb.append(String.format("- skuCode=%s | 商品=%s | 品类=%s | 售价=¥%.2f | 毛利率=%.1f%% | 近30天同单一起点=%d次 | 月销量=%d份\n",
-                        p.getSkuCode(), p.getProductName(), p.getCategory(),
+                String liftDesc = c.lift() > 0 ? String.format("，专属关联度Lift=%.2f", c.lift()) : "";
+                sb.append(String.format("- skuCode=%s | 商品=%s | 角色=%s | 售价=¥%.2f | 毛利率=%.1f%% | 近30天同单=%d次%s\n",
+                        p.getSkuCode(), p.getProductName(), c.role().label,
                         p.getUnitPrice().doubleValue(), c.marginPct().doubleValue(),
-                        c.coOrderCount(), c.salesQty()));
+                        c.coOrderCount(), liftDesc));
             }
-            sb.append("请站在真实食客点单体验与餐饮搭配常识角度（例如硬菜/重口味主菜配解腻饮品、咖啡配烘焙甜点，避免奇怪组合），选出最容易让顾客下单的 1 款。\n");
-            sb.append("仅返回紧凑 JSON，不要附加任何说明：{\"skuCode\":\"候选编码\",\"reason\":\"22字以内的通俗搭配理由\"}");
+            sb.append("请严格从真实食客味觉与点餐习惯出发（例如牛排配饮品/浓汤/小吃、辣菜/烤肉配解辣冰饮、咖啡配烘焙甜点，避免奇怪的硬凑搭配），选出最容易让顾客下单的 1 款。\n");
+            sb.append("仅返回紧凑 JSON，不要附加任何说明：{\"skuCode\":\"候选编码\",\"reason\":\"22字以内的通俗口味搭配理由\"}");
 
             MaasClient.CallResult call = maasClient.chatWithMeta(
-                    "你是资深餐饮菜单与套餐设计专家，擅长挑出真实食客最爱一起下单的合理组合。必须严格从给定 skuCode 白名单中返回标准 JSON。",
+                    "你是资深餐饮菜单与套餐研发总监，极其讲究菜品风味、解腻互补与真实点餐场景。必须严格从给定 skuCode 白名单中返回标准 JSON。",
                     sb.toString(),
                     0.2
             );
@@ -410,10 +541,11 @@ public class MarketingService {
             }
             String finalReason = StringUtils.hasText(aiReason)
                     ? aiReason
-                    : buildRulePairingReason(classifyDiningRole(target), matched);
-            return Optional.of(new AnchorSelection(matched.product(), finalReason, matched.coOrderCount(), "MAAS_SMART"));
+                    : buildRulePairingReason(classifyCulinaryRole(target), matched, matched.coOrderCount() >= 2);
+            return Optional.of(new AnchorSelection(
+                    matched.product(), finalReason, matched.coOrderCount(), matched.lift(), "MAAS_SMART"));
         } catch (Exception ex) {
-            log.warn("MaaS 智能搭售选品解析失败，自动回退至同单共现与互补打分最优结果: {}", ex.getMessage());
+            log.warn("MaaS 智能搭售选品解析失败，自动回退至风味互补与 Lift 关联最优结果: {}", ex.getMessage());
             return Optional.empty();
         }
     }
@@ -445,85 +577,217 @@ public class MarketingService {
         return cat.contains("耗材") || cat.contains("餐具") || cat.contains("包装") || cat.contains("调料");
     }
 
-    private DiningRole classifyDiningRole(StoreProduct product) {
-        String combined = (product.getProductName() == null ? "" : product.getProductName())
-                + " " + (product.getCategory() == null ? "" : product.getCategory());
+    CulinaryRole classifyCulinaryRole(StoreProduct product) {
+        String name = product.getProductName() == null ? "" : product.getProductName();
+        String cat = product.getCategory() == null ? "" : product.getCategory();
+        String combined = name + " " + cat;
         if (DRINK_ROLE_PATTERN.matcher(combined).find()) {
-            return DiningRole.DRINK;
+            return CulinaryRole.DRINK_BEVERAGE;
         }
-        if (DESSERT_SNACK_ROLE_PATTERN.matcher(combined).find()) {
-            return DiningRole.DESSERT_SNACK;
+        if (GRILL_WESTERN_PATTERN.matcher(combined).find()) {
+            return CulinaryRole.GRILL_STEAK_WESTERN;
         }
-        return DiningRole.MAIN_DISH;
+        if (SOUP_BROTH_PATTERN.matcher(combined).find()) {
+            return CulinaryRole.SOUP_BROTH;
+        }
+        if (BAKERY_SNACK_PATTERN.matcher(combined).find()) {
+            return CulinaryRole.BAKERY_SNACK;
+        }
+        if (COLD_VEG_PATTERN.matcher(combined).find()) {
+            return CulinaryRole.COLD_VEG;
+        }
+        if (STAPLE_MEAL_PATTERN.matcher(combined).find()) {
+            return CulinaryRole.STAPLE_MEAL;
+        }
+        return CulinaryRole.HOT_MEAT_SPICY;
     }
 
     private ScoredCandidate scoreAnchorCandidate(
             StoreProduct target,
-            DiningRole targetRole,
+            CulinaryRole targetRole,
             StoreProduct cand,
             Map<String, Long> salesQtyMap,
+            Map<String, Long> skuOrderCountMap,
             Map<String, Long> coPurchaseMap,
+            long targetOrders,
+            long totalStoreOrders,
             BigDecimal marginThresholdPct) {
 
         long salesQty = salesQtyMap.getOrDefault(cand.getSkuCode(), 0L);
+        long candOrders = skuOrderCountMap.getOrDefault(cand.getSkuCode(), 0L);
         long coCount = coPurchaseMap.getOrDefault(cand.getSkuCode(), 0L);
         BigDecimal marginPct = calcMarginPct(cand.getUnitPrice(), cand.getUnitCost());
-        DiningRole candRole = classifyDiningRole(cand);
+        CulinaryRole candRole = classifyCulinaryRole(cand);
 
-        double compScore = resolveComplementaryScore(targetRole, candRole, target.getCategory(), cand.getCategory());
-        // 真实同单共现得分（权重高，反映本店真实食客点单偏好）
-        double coScore = coCount > 0 ? Math.log1p(coCount) * 20.0 : 0.0;
-        // 畅销度得分（对数平滑，防止廉价高频单品单靠销量碾压招牌硬菜）
-        double salesScore = Math.log1p(Math.max(0L, salesQty)) * 6.0;
-        // 主品体面度得分（鼓励选招牌主菜/正餐单品作为套餐主力）
-        double unitPrice = cand.getUnitPrice() == null ? 0.0 : cand.getUnitPrice().doubleValue();
-        double priceScore = unitPrice >= 18.0 ? 12.0 : (unitPrice >= 10.0 ? 8.0 : 3.0);
-        // 高毛利空间加分
-        double marginScore = Math.max(0.0, Math.min(15.0, (marginPct.doubleValue() - marginThresholdPct.doubleValue()) * 0.25));
+        // 1. 精细 7 角色风味互补得分（绝对主导：让不同菜匹配真正合拍的风味搭档，而非全店盲目配销量第一）
+        double compScore = resolveCulinaryAffinityScore(target, targetRole, cand, candRole);
 
-        double totalScore = compScore + coScore + salesScore + priceScore + marginScore;
-        return new ScoredCandidate(cand, candRole, salesQty, coCount, marginPct, totalScore);
+        // 2. 购物篮关联提升度 Lift：只奖励“跟目标菜专属强关联”的搭档，压制“跟谁都一起点的万金油高销量菜”
+        double lift = 0.0;
+        double coScore = 0.0;
+        if (coCount >= 2) {
+            if (totalStoreOrders > 0 && targetOrders > 0 && candOrders > 0) {
+                lift = (coCount * 1.0 * totalStoreOrders) / (targetOrders * 1.0 * candOrders);
+                if (lift >= 1.15) {
+                    coScore = Math.log1p(coCount) * Math.min(3.5, lift) * 14.0;
+                }
+            } else {
+                // 当外部数据未提供全店总订单分母时，按适度共现权重加分
+                coScore = Math.log1p(coCount) * 16.0;
+            }
+        }
+
+        // 3. 合理价位协同分（避免把 55 元牛排硬搭 5 元小食，或把 5 元汽水搭成离谱天价）
+        double priceSynergy = resolvePriceSynergyScore(target, targetRole, cand, candRole);
+
+        // 4. 温和的畅销度与毛利健康度分（刻意控制上限，绝不让单个 76% 毛利的凉拌素菜凭借高销量统治全店）
+        double salesScore = Math.min(10.0, Math.log1p(Math.max(0L, salesQty)) * 2.0);
+        double marginScore = Math.max(0.0, Math.min(6.0, (marginPct.doubleValue() - marginThresholdPct.doubleValue()) * 0.12));
+
+        // 5. 极温和的菜品专属多样性微扰（0 ~ 2.5 分），同档同类优质菜不再全店千篇一律死盯同一道
+        double diversityJitter = (Math.abs((target.getSkuCode() + "|" + cand.getSkuCode()).hashCode()) % 25) / 10.0;
+
+        double totalScore = compScore + coScore + priceSynergy + salesScore + marginScore + diversityJitter;
+        return new ScoredCandidate(cand, candRole, salesQty, coCount, lift, marginPct, totalScore);
     }
 
-    private double resolveComplementaryScore(DiningRole targetRole, DiningRole candRole, String targetCat, String candCat) {
-        if ((targetRole == DiningRole.DRINK && candRole == DiningRole.MAIN_DISH)
-                || (targetRole == DiningRole.MAIN_DISH && candRole == DiningRole.DRINK)) {
-            return 36.0;
-        }
-        if ((targetRole == DiningRole.DRINK && candRole == DiningRole.DESSERT_SNACK)
-                || (targetRole == DiningRole.DESSERT_SNACK && candRole == DiningRole.DRINK)) {
-            return 28.0;
-        }
-        if ((targetRole == DiningRole.MAIN_DISH && candRole == DiningRole.DESSERT_SNACK)
-                || (targetRole == DiningRole.DESSERT_SNACK && candRole == DiningRole.MAIN_DISH)) {
-            return 22.0;
-        }
-        if (targetRole == DiningRole.DRINK && candRole == DiningRole.DRINK) {
-            return -22.0;
-        }
-        if (targetRole == DiningRole.DESSERT_SNACK && candRole == DiningRole.DESSERT_SNACK) {
-            return -12.0;
-        }
-        boolean sameCat = StringUtils.hasText(targetCat) && targetCat.equalsIgnoreCase(candCat);
-        return sameCat ? 2.0 : 12.0;
+    private double resolveCulinaryAffinityScore(
+            StoreProduct target, CulinaryRole targetRole, StoreProduct cand, CulinaryRole candRole) {
+        String targetText = (target.getProductName() == null ? "" : target.getProductName())
+                + " " + (target.getCategory() == null ? "" : target.getCategory());
+        String candText = (cand.getProductName() == null ? "" : cand.getProductName())
+                + " " + (cand.getCategory() == null ? "" : cand.getCategory());
+
+        return switch (targetRole) {
+            case GRILL_STEAK_WESTERN -> switch (candRole) {
+                case DRINK_BEVERAGE -> 48.0; // 牛排/西餐配红酒/果饮/汽水解腻是黄金搭档
+                case SOUP_BROTH -> 38.0;     // 牛排配浓汤/例汤
+                case BAKERY_SNACK -> 35.0;   // 牛排/披萨配薯条/甜点/小吃
+                case STAPLE_MEAL -> 26.0;    // 搭配意面/主食简餐
+                case COLD_VEG -> (candText.contains("沙拉") || candText.toLowerCase(Locale.ROOT).contains("salad"))
+                        ? 34.0 : 4.0;        // 仅西式沙拉适合配牛排，中式凉拌菠菜不强行硬配牛排！
+                case HOT_MEAT_SPICY -> 16.0;
+                case GRILL_STEAK_WESTERN -> 12.0;
+            };
+            case HOT_MEAT_SPICY -> switch (candRole) {
+                case DRINK_BEVERAGE -> 48.0; // 烤鱼/川菜/热菜硬菜配冰饮/汽水/啤酒解辣解腻
+                case BAKERY_SNACK -> 32.0;   // 配冰粉/小吃/甜点
+                case SOUP_BROTH -> 26.0;
+                case COLD_VEG -> 22.0;       // 重口热菜可配爽口凉菜解油腻
+                case STAPLE_MEAL -> 20.0;
+                case GRILL_STEAK_WESTERN -> 12.0;
+                case HOT_MEAT_SPICY -> 8.0;
+            };
+            case DRINK_BEVERAGE -> {
+                boolean isCafeOrTea = CAFE_TEA_DRINK_PATTERN.matcher(targetText).find();
+                if (isCafeOrTea) {
+                    yield switch (candRole) {
+                        case BAKERY_SNACK -> 48.0;        // 咖啡/奶茶配烘焙甜点/可颂/蛋糕
+                        case STAPLE_MEAL -> 34.0;         // 工作简餐配饮品
+                        case GRILL_STEAK_WESTERN -> 30.0;
+                        case HOT_MEAT_SPICY -> 22.0;
+                        case SOUP_BROTH -> 6.0;
+                        case COLD_VEG -> -8.0;            // 喝咖啡奶茶绝不硬配凉拌菠菜
+                        case DRINK_BEVERAGE -> -26.0;
+                    };
+                } else {
+                    // 汽水/可乐/啤酒/凉茶/酸梅汤：经典佐餐解辣饮品，必须优先配热菜硬菜/烧烤/牛排/小吃
+                    yield switch (candRole) {
+                        case HOT_MEAT_SPICY -> 48.0;
+                        case GRILL_STEAK_WESTERN -> 44.0;
+                        case BAKERY_SNACK -> 36.0;
+                        case STAPLE_MEAL -> 28.0;
+                        case SOUP_BROTH -> 10.0;
+                        case COLD_VEG -> -6.0;            // 汽水绝不优先配凉拌菠菜
+                        case DRINK_BEVERAGE -> -28.0;
+                    };
+                }
+            }
+            case STAPLE_MEAL -> switch (candRole) {
+                case DRINK_BEVERAGE -> 46.0; // 面/饭配饮品
+                case BAKERY_SNACK -> 36.0;   // 配小吃/炸鸡/卤味
+                case SOUP_BROTH -> 32.0;     // 饭面配汤
+                case COLD_VEG -> 26.0;       // 主食佐餐小菜
+                case HOT_MEAT_SPICY -> 22.0;
+                case GRILL_STEAK_WESTERN -> 18.0;
+                case STAPLE_MEAL -> -12.0;
+            };
+            case BAKERY_SNACK -> switch (candRole) {
+                case DRINK_BEVERAGE -> 48.0; // 甜点小吃配饮品
+                case GRILL_STEAK_WESTERN -> 32.0;
+                case HOT_MEAT_SPICY -> 28.0;
+                case STAPLE_MEAL -> 24.0;
+                case SOUP_BROTH -> 16.0;
+                case COLD_VEG -> 6.0;
+                case BAKERY_SNACK -> -10.0;
+            };
+            case COLD_VEG -> switch (candRole) {
+                case HOT_MEAT_SPICY -> 46.0; // 爽口素菜凉菜配大荤热菜
+                case STAPLE_MEAL -> 36.0;    // 凉菜配面饭主食
+                case GRILL_STEAK_WESTERN -> 24.0;
+                case SOUP_BROTH -> 22.0;
+                case BAKERY_SNACK -> 14.0;
+                case DRINK_BEVERAGE -> 10.0;
+                case COLD_VEG -> -18.0;
+            };
+            case SOUP_BROTH -> switch (candRole) {
+                case STAPLE_MEAL -> 46.0;    // 汤品配饭面主食
+                case HOT_MEAT_SPICY -> 38.0;
+                case GRILL_STEAK_WESTERN -> 34.0;
+                case BAKERY_SNACK -> 24.0;
+                case COLD_VEG -> 20.0;
+                case DRINK_BEVERAGE -> 8.0;
+                case SOUP_BROTH -> -20.0;
+            };
+        };
     }
 
-    private String buildRulePairingReason(DiningRole targetRole, ScoredCandidate best) {
-        if (best.coOrderCount() > 0) {
+    private double resolvePriceSynergyScore(
+            StoreProduct target, CulinaryRole targetRole, StoreProduct cand, CulinaryRole candRole) {
+        double targetPrice = target.getUnitPrice() == null ? 0.0 : target.getUnitPrice().doubleValue();
+        double candPrice = cand.getUnitPrice() == null ? 0.0 : cand.getUnitPrice().doubleValue();
+        // 目标是平价饮品时，搭档优先选体面的主菜/硬菜/小吃（¥15~¥78）撑起套餐价值感
+        if (targetRole == CulinaryRole.DRINK_BEVERAGE && targetPrice <= 15.0) {
+            return (candPrice >= 15.0 && candPrice <= 88.0) ? 8.0 : 3.0;
+        }
+        // 目标是中高价主菜/牛排时，搭档是合理价位的饮品/汤/小吃（¥6~¥40）最容易促成加购
+        if ((targetRole == CulinaryRole.GRILL_STEAK_WESTERN || targetRole == CulinaryRole.HOT_MEAT_SPICY)
+                && targetPrice >= 30.0) {
+            if (candRole == CulinaryRole.DRINK_BEVERAGE) {
+                return (candPrice >= 5.0 && candPrice <= 38.0) ? 9.0 : 5.0;
+            }
+            return (candPrice >= 10.0 && candPrice <= 45.0) ? 7.0 : 3.0;
+        }
+        return candPrice >= 10.0 ? 5.0 : 2.0;
+    }
+
+    private String buildRulePairingReason(CulinaryRole targetRole, ScoredCandidate best, boolean strongLift) {
+        if (strongLift) {
+            if (best.lift() >= 1.15) {
+                return String.format("近 30 天真实订单同点 %d 次（专属关联度 %.1f 倍），且搭档毛利率达 %.1f%%",
+                        best.coOrderCount(), best.lift(), best.marginPct().doubleValue());
+            }
             return String.format("近 30 天与目标品在真实订单中共现 %d 次，老客高频同点且毛利率达 %.1f%%",
                     best.coOrderCount(), best.marginPct().doubleValue());
         }
-        if (targetRole == DiningRole.DRINK && best.role() == DiningRole.MAIN_DISH) {
-            return String.format("经典「招牌主菜 + 解腻饮品」跨品类互补，主品毛利率 %.1f%% 稳健拉升客单", best.marginPct().doubleValue());
+        if (targetRole == CulinaryRole.GRILL_STEAK_WESTERN && best.role() == CulinaryRole.DRINK_BEVERAGE) {
+            return String.format("烤肉/牛排配解腻饮品（搭档毛利率 %.1f%%），口感互补且最易促成加购", best.marginPct().doubleValue());
         }
-        if (targetRole == DiningRole.MAIN_DISH && best.role() == DiningRole.DRINK) {
-            return String.format("经典「热销硬菜 + 畅销饮品」解腻搭售，主品毛利率 %.1f%% 易促成连带下单", best.marginPct().doubleValue());
+        if (targetRole == CulinaryRole.HOT_MEAT_SPICY && best.role() == CulinaryRole.DRINK_BEVERAGE) {
+            return String.format("重口热菜配清爽饮品（搭档毛利率 %.1f%%），解辣解腻、提升连带转化", best.marginPct().doubleValue());
         }
-        if ((targetRole == DiningRole.DRINK && best.role() == DiningRole.DESSERT_SNACK)
-                || (targetRole == DiningRole.DESSERT_SNACK && best.role() == DiningRole.DRINK)) {
-            return String.format("人气「饮品 + 甜点小吃」下午茶/佐餐组合，搭档毛利率 %.1f%% 转化率高", best.marginPct().doubleValue());
+        if (targetRole == CulinaryRole.DRINK_BEVERAGE
+                && (best.role() == CulinaryRole.HOT_MEAT_SPICY || best.role() == CulinaryRole.GRILL_STEAK_WESTERN)) {
+            return String.format("用高人气「%s」带动平价饮品成套售卖（主菜毛利率 %.1f%%），显著拉高客单价",
+                    best.role().label, best.marginPct().doubleValue());
         }
-        return String.format("门店高毛利畅销主品（毛利率 %.1f%%）互补连带，兼顾套餐吸引力与综合利润", best.marginPct().doubleValue());
+        if ((targetRole == CulinaryRole.DRINK_BEVERAGE && best.role() == CulinaryRole.BAKERY_SNACK)
+                || (targetRole == CulinaryRole.BAKERY_SNACK && best.role() == CulinaryRole.DRINK_BEVERAGE)) {
+            return String.format("人气「饮品 + 甜点小吃」下午茶/佐餐搭档（毛利率 %.1f%%），顾客下单意愿高",
+                    best.marginPct().doubleValue());
+        }
+        return String.format("「%s + %s」跨角色互补组合（搭档毛利率 %.1f%%），兼顾点单合理性与整单利润",
+                targetRole.label, best.role().label, best.marginPct().doubleValue());
     }
 
     /**
@@ -556,10 +820,12 @@ public class MarketingService {
         bundle.put("anchorSkuCode", anchor.getSkuCode());
         bundle.put("anchorProductName", anchor.getProductName());
         bundle.put("anchorCategory", anchor.getCategory());
+        bundle.put("anchorRoleLabel", classifyCulinaryRole(anchor).label);
         bundle.put("anchorUnitPrice", anchor.getUnitPrice().setScale(2, RoundingMode.HALF_UP));
         bundle.put("anchorUnitCost", anchor.getUnitCost().setScale(2, RoundingMode.HALF_UP));
         bundle.put("anchorMarginPct", calcMarginPct(anchor.getUnitPrice(), anchor.getUnitCost()));
         bundle.put("coOrderCount", selection.coOrderCount());
+        bundle.put("coLift", Math.round(selection.lift() * 100.0) / 100.0);
         bundle.put("selectionSource", selection.selectionSource());
         bundle.put("pairingReason", selection.pairingReason());
         bundle.put("bundleOriginalPrice", origTotal);
@@ -572,17 +838,28 @@ public class MarketingService {
         return bundle;
     }
 
-    private enum DiningRole {
-        MAIN_DISH,
-        DRINK,
-        DESSERT_SNACK
+    enum CulinaryRole {
+        GRILL_STEAK_WESTERN("烤肉/西式主菜"),
+        HOT_MEAT_SPICY("热菜/招牌硬菜"),
+        STAPLE_MEAL("招牌主食"),
+        SOUP_BROTH("滋补汤品"),
+        COLD_VEG("爽口凉菜/素菜"),
+        BAKERY_SNACK("甜点/人气小吃"),
+        DRINK_BEVERAGE("解腻饮品/酒水");
+
+        final String label;
+
+        CulinaryRole(String label) {
+            this.label = label;
+        }
     }
 
     private record ScoredCandidate(
             StoreProduct product,
-            DiningRole role,
+            CulinaryRole role,
             long salesQty,
             long coOrderCount,
+            double lift,
             BigDecimal marginPct,
             double totalScore) {
     }
@@ -591,7 +868,13 @@ public class MarketingService {
             StoreProduct product,
             String pairingReason,
             long coOrderCount,
+            double lift,
             String selectionSource) {
+    }
+
+    private record AnchorPlan(
+            AnchorSelection selected,
+            List<AnchorSelection> alternatives) {
     }
 
     private String buildVerifiedStrategy(

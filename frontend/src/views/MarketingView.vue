@@ -29,6 +29,23 @@
             </el-select>
           </el-form-item>
 
+          <el-form-item label="套餐搭档菜品（默认按风味自动匹配，也可自选）">
+            <el-select
+              v-model="form.anchorSkuCode"
+              style="width: 100%"
+              filterable
+              clearable
+              placeholder="自动匹配最佳风味搭档（留空即可）"
+            >
+              <el-option
+                v-for="p in anchorCandidates"
+                :key="p.skuCode"
+                :label="formatProductLabel(p)"
+                :value="p.skuCode"
+              />
+            </el-select>
+          </el-form-item>
+
           <el-form-item label="营销目标">
             <div class="seg-group">
               <button
@@ -150,18 +167,42 @@
                     ? 'pill-lavender'
                     : currentResult.pricingBreakdown.bundle.selectionSource === 'CO_PURCHASE'
                       ? 'pill-green'
-                      : 'pill-amber'
+                      : currentResult.pricingBreakdown.bundle.selectionSource === 'MANUAL_PICK'
+                        ? 'pill-blue'
+                        : 'pill-amber'
                 "
               >
                 {{
                   currentResult.pricingBreakdown.bundle.selectionSource === 'MAAS_SMART'
-                    ? 'AI 餐饮搭配推荐'
+                    ? 'AI 风味搭配推荐'
                     : currentResult.pricingBreakdown.bundle.selectionSource === 'CO_PURCHASE'
                       ? `真实同单共现 ${currentResult.pricingBreakdown.bundle.coOrderCount} 次`
-                      : '跨品类互补优选'
+                      : currentResult.pricingBreakdown.bundle.selectionSource === 'MANUAL_PICK'
+                        ? '店长自选搭档'
+                        : '风味角色互补优选'
                 }}
               </span>
               <span class="bundle-reason-text">{{ currentResult.pricingBreakdown.bundle.pairingReason }}</span>
+            </div>
+
+            <!-- 多风格风味备选搭档：支持店长一键切换不同组合并实时重算毛利与文案 -->
+            <div v-if="bundleAlternatives.length > 1" class="bundle-alt-bar">
+              <span class="bundle-alt-label">换个风味搭档：</span>
+              <div class="bundle-alt-chips">
+                <button
+                  v-for="opt in bundleAlternatives"
+                  :key="opt.anchorSkuCode"
+                  type="button"
+                  class="alt-chip num-tabular"
+                  :class="{ active: opt.anchorSkuCode === currentResult.pricingBreakdown.bundle.anchorSkuCode }"
+                  :disabled="generating"
+                  @click="switchBundleAnchor(opt.anchorSkuCode)"
+                >
+                  <span>{{ opt.anchorProductName }}</span>
+                  <small v-if="opt.anchorRoleLabel">{{ opt.anchorRoleLabel }}</small>
+                  <em>毛利 {{ opt.bundleMarginPct }}%</em>
+                </button>
+              </div>
             </div>
           </div>
 
@@ -278,9 +319,29 @@ const channelOptions = ['美团团购', '抖音短视频', '微信社群']
 
 const form = reactive({
   skuCode: '',
+  anchorSkuCode: '',
   campaignGoal: '清滞销',
   channel: '美团团购'
 })
+
+// 套餐自选搭档列表（排除当前目标商品自身）
+const anchorCandidates = computed(() => {
+  return products.value.filter((p) => p.skuCode !== form.skuCode)
+})
+
+// 后端返回的多风格备选搭档列表（供店长一键切换）
+const bundleAlternatives = computed(() => {
+  const opts = currentResult.value?.pricingBreakdown?.bundleOptions
+  return Array.isArray(opts) ? opts : []
+})
+
+// 切换目标商品时清空已手动指定的搭档，自动按新目标菜风味重新匹配
+watch(
+  () => form.skuCode,
+  () => {
+    form.anchorSkuCode = ''
+  }
+)
 
 // 按当前门店真实待处理告警建立目标商品名集合，彻底取代单店 SKU011 硬编码
 const slowProductNames = computed(() => {
@@ -370,7 +431,15 @@ const handleGenerate = async () => {
   }
   generating.value = true
   try {
-    currentResult.value = await api.generateMarketing({ ...form })
+    const payload: { skuCode: string; campaignGoal: string; channel: string; anchorSkuCode?: string } = {
+      skuCode: form.skuCode,
+      campaignGoal: form.campaignGoal,
+      channel: form.channel
+    }
+    if (form.anchorSkuCode && form.anchorSkuCode !== form.skuCode) {
+      payload.anchorSkuCode = form.anchorSkuCode
+    }
+    currentResult.value = await api.generateMarketing(payload)
     if (currentResult.value?.degraded) {
       ElMessage.warning('华为云 MaaS 本次调用降级，已使用本地模板输出文案（毛利定价核算准确有效）')
     } else {
@@ -382,6 +451,13 @@ const handleGenerate = async () => {
   } finally {
     generating.value = false
   }
+}
+
+const switchBundleAnchor = async (anchorSkuCode: string) => {
+  if (!anchorSkuCode || generating.value) return
+  if (anchorSkuCode === currentResult.value?.pricingBreakdown?.bundle?.anchorSkuCode) return
+  form.anchorSkuCode = anchorSkuCode
+  await handleGenerate()
 }
 
 const copyText = async () => {
@@ -588,6 +664,78 @@ onMounted(() => {
   font-size: 12px;
   color: var(--ink-secondary);
   line-height: 1.5;
+}
+
+.bundle-alt-bar {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px dashed rgba(59, 130, 246, 0.22);
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.bundle-alt-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  white-space: nowrap;
+}
+
+.bundle-alt-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.alt-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(59, 130, 246, 0.25);
+  background: rgba(255, 255, 255, 0.8);
+  color: var(--ink-primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.16s ease;
+}
+
+.alt-chip small {
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.alt-chip em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: #15803d;
+  font-weight: 700;
+}
+
+.alt-chip:hover:not(:disabled) {
+  border-color: var(--brand-blue);
+  background: rgba(219, 234, 254, 0.72);
+}
+
+.alt-chip.active {
+  border-color: var(--brand-blue);
+  background: var(--brand-blue);
+  color: #ffffff;
+}
+
+.alt-chip.active small,
+.alt-chip.active em {
+  color: rgba(255, 255, 255, 0.9);
+}
+
+.pill-blue {
+  background: rgba(219, 234, 254, 0.85);
+  color: #1d4ed8;
 }
 
 .strategy-card {

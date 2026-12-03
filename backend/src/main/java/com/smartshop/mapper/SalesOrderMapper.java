@@ -123,6 +123,7 @@ public interface SalesOrderMapper extends BaseMapper<SalesOrder> {
                 p.unit_cost AS unitCost,
                 p.shelf_life_days AS shelfLifeDays,
                 COALESCE(SUM(o.quantity), 0) AS totalQuantity,
+                COUNT(DISTINCT o.order_no) AS orderCount,
                 ROUND(COALESCE(SUM(o.revenue), 0), 2) AS revenue,
                 ROUND(COALESCE(SUM(o.profit), 0), 2) AS profit,
                 ROUND(COALESCE(SUM(o.profit) / NULLIF(SUM(o.revenue), 0) * 100,
@@ -278,6 +279,19 @@ public interface SalesOrderMapper extends BaseMapper<SalesOrder> {
     List<Map<String, Object>> selectSkuFactorStats(@Param("storeId") Long storeId,
                                                    @Param("startDate") LocalDate startDate,
                                                    @Param("endDate") LocalDate endDate);
+
+    /**
+     * 统计指定门店时间窗口内的去重订单总数（用于计算购物篮关联提升度 Lift，排除万金油高频菜霸榜）。
+     */
+    @Select("""
+            SELECT COUNT(DISTINCT order_no)
+            FROM sales_order
+            WHERE store_id = #{storeId}
+              AND sale_date BETWEEN #{startDate} AND #{endDate}
+            """)
+    Long selectDistinctOrderCount(@Param("storeId") Long storeId,
+                                  @Param("startDate") LocalDate startDate,
+                                  @Param("endDate") LocalDate endDate);
 
     /**
      * 查询与目标商品在同一订单（order_no）中真实共同购买频次最高的其他 SKU（购物篮同单共现关联，用于智能组合搭售）。

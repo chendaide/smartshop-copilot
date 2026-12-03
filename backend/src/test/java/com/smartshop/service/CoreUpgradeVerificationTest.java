@@ -334,6 +334,73 @@ class CoreUpgradeVerificationTest {
         assertEquals("MAAS_SMART", aiBundle.get("selectionSource"));
         assertTrue(String.valueOf(aiBundle.get("pairingReason")).contains("工作餐"));
         assertEquals("REAL_MAAS", aiRes.get("engineMode"));
+
+        // 3. 防止高毛利高销量的「凉拌菠菜」垄断全店：给「香烤牛排」搭配时必须优先选解腻饮品/汤品而非凉拌菠菜，且支持店长自选搭档
+        StoreProduct spinach = new StoreProduct();
+        spinach.setStoreId(3L);
+        spinach.setSkuCode("VEG001");
+        spinach.setProductName("凉拌菠菜");
+        spinach.setCategory("招牌单品");
+        spinach.setUnitPrice(new BigDecimal("27.00"));
+        spinach.setUnitCost(new BigDecimal("6.48")); // 毛利率 76%，全店最高
+        spinach.setStatus(1);
+
+        StoreProduct steak = new StoreProduct();
+        steak.setStoreId(3L);
+        steak.setSkuCode("STK001");
+        steak.setProductName("香烤牛排");
+        steak.setCategory("招牌单品");
+        steak.setUnitPrice(new BigDecimal("55.00"));
+        steak.setUnitCost(new BigDecimal("35.75"));
+        steak.setStatus(1);
+
+        StoreProduct juice = new StoreProduct();
+        juice.setStoreId(3L);
+        juice.setSkuCode("DRK002");
+        juice.setProductName("鲜榨橙汁");
+        juice.setCategory("招牌单品");
+        juice.setUnitPrice(new BigDecimal("18.00"));
+        juice.setUnitCost(new BigDecimal("7.20")); // 毛利率 60%
+        juice.setStatus(1);
+
+        StoreProduct soup = new StoreProduct();
+        soup.setStoreId(3L);
+        soup.setSkuCode("SUP001");
+        soup.setProductName("奶油蘑菇汤");
+        soup.setCategory("招牌单品");
+        soup.setUnitPrice(new BigDecimal("22.00"));
+        soup.setUnitCost(new BigDecimal("7.70"));
+        soup.setStatus(1);
+
+        when(productMapper.selectList(any())).thenReturn(List.of(spinach, steak, juice, soup, soda, grilledFish));
+        when(orderMapper.selectSkuMatrix(eq(3L), any(), any())).thenReturn(List.of(
+                Map.of("skuCode", "VEG001", "totalQuantity", 900L, "orderCount", 600L),
+                Map.of("skuCode", "STK001", "totalQuantity", 80L, "orderCount", 70L),
+                Map.of("skuCode", "DRK002", "totalQuantity", 65L, "orderCount", 60L),
+                Map.of("skuCode", "SUP001", "totalQuantity", 50L, "orderCount", 45L),
+                Map.of("skuCode", "MAIN001", "totalQuantity", 120L, "orderCount", 100L)
+        ));
+        when(orderMapper.selectCoPurchasedSkus(eq(3L), eq("STK001"), any(), any())).thenReturn(List.of());
+        when(orderMapper.selectCoPurchasedSkus(eq(3L), eq("DRK001"), any(), any())).thenReturn(List.of());
+        when(maasClient.isRealMode()).thenReturn(false);
+
+        Map<String, Object> steakRes = marketingService.generateCampaign("STK001", "清滞销", "美团团购");
+        Map<String, Object> steakBreakdown = (Map<String, Object>) steakRes.get("pricingBreakdown");
+        Map<String, Object> steakBundle = (Map<String, Object>) steakBreakdown.get("bundle");
+        List<Map<String, Object>> steakOptions = (List<Map<String, Object>>) steakBreakdown.get("bundleOptions");
+        assertEquals("DRK002", steakBundle.get("anchorSkuCode"), "香烤牛排应优先搭配解腻饮品，绝不盲目匹配高毛利凉拌菠菜");
+        assertTrue(steakOptions.size() >= 2, "应提供多个不同风味方向的备选搭档供店长切换");
+
+        // 北冰洋汽水（即使无同单共现）也绝不能匹配凉拌菠菜，必须匹配硬菜主菜
+        Map<String, Object> sodaNoCoRes = marketingService.generateCampaign("DRK001", "清滞销", "美团团购");
+        Map<String, Object> sodaNoCoBundle = (Map<String, Object>) ((Map<String, Object>) sodaNoCoRes.get("pricingBreakdown")).get("bundle");
+        assertFalse("VEG001".equals(sodaNoCoBundle.get("anchorSkuCode")), "汽水绝不应匹配凉拌菠菜");
+
+        // 店长手动切换指定搭档（如选奶油蘑菇汤）应精准按所选搭档重算套餐
+        Map<String, Object> manualRes = marketingService.generateCampaign("STK001", "清滞销", "美团团购", "SUP001");
+        Map<String, Object> manualBundle = (Map<String, Object>) ((Map<String, Object>) manualRes.get("pricingBreakdown")).get("bundle");
+        assertEquals("SUP001", manualBundle.get("anchorSkuCode"));
+        assertEquals("MANUAL_PICK", manualBundle.get("selectionSource"));
     }
 
     @Test
