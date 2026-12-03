@@ -282,39 +282,38 @@
         </div>
         <span class="block-subtitle num-tabular">{{ historyList.length }} 条记录</span>
       </div>
-      <div class="history-table-wrap">
-        <el-table
-          :data="historyList"
-          class="history-table"
-          @row-click="openHistoryDetail"
-        >
-          <el-table-column prop="targetSku" label="目标商品" width="180" />
-          <el-table-column label="营销目标" width="96">
-            <template #default="{ row }">
-              <span class="pill-badge pill-lavender">{{ row.campaignGoal }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column prop="channel" label="投放渠道" width="106" />
-          <el-table-column label="定价与组合策略" min-width="290">
-            <template #default="{ row }">
-              <div class="clamp-2">{{ row.discountStrategy }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="推广文案预览" min-width="310">
-            <template #default="{ row }">
-              <div class="clamp-2">{{ row.copywriting }}</div>
-            </template>
-          </el-table-column>
-          <el-table-column label="操作" width="128" align="right">
-            <template #default="{ row }">
-              <div class="history-actions" @click.stop>
-                <button type="button" class="copy-mini-btn" @click="openHistoryDetail(row)">查看</button>
-                <button type="button" class="copy-mini-btn" @click="copyHistoryText(row.copywriting)">复制</button>
-              </div>
-            </template>
-          </el-table-column>
-        </el-table>
-      </div>
+      <el-table
+        :data="historyList"
+        class="history-table"
+        style="width: 100%"
+        @row-click="openHistoryDetail"
+      >
+        <el-table-column prop="targetSku" label="目标商品" width="152" />
+        <el-table-column label="营销目标" width="88">
+          <template #default="{ row }">
+            <span class="pill-badge pill-lavender">{{ row.campaignGoal }}</span>
+          </template>
+        </el-table-column>
+        <el-table-column prop="channel" label="投放渠道" width="92" />
+        <el-table-column label="定价与组合策略" min-width="200">
+          <template #default="{ row }">
+            <div class="clamp-2">{{ row.discountStrategy }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="推广文案预览" min-width="210">
+          <template #default="{ row }">
+            <div class="clamp-2">{{ row.copywriting }}</div>
+          </template>
+        </el-table-column>
+        <el-table-column label="操作" width="118" align="right">
+          <template #default="{ row }">
+            <div class="history-actions" @click.stop>
+              <button type="button" class="copy-mini-btn" @click="openHistoryDetail(row)">查看</button>
+              <button type="button" class="copy-mini-btn" @click="copyHistoryText(row.copywriting)">复制</button>
+            </div>
+          </template>
+        </el-table-column>
+      </el-table>
     </section>
 
     <!-- 历史营销方案完整详情弹窗 -->
@@ -1031,14 +1030,8 @@ onMounted(() => {
   font-weight: 600;
 }
 
-.history-table-wrap {
-  width: 100%;
-  overflow-x: auto;
-  padding-bottom: 4px;
-}
-
 .history-table {
-  min-width: 1080px;
+  width: 100%;
   cursor: pointer;
 }
 
