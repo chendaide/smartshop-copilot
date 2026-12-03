@@ -432,27 +432,95 @@ public class MarketingService {
             return new AnchorPlan(manualSel, alternativeSelections);
         }
 
-        // 7. 若已接入真实华为云 MaaS 且存在多个不同角色合法候选，让大模型按菜品真实口味常识从多样化 Top 5 中拍板
-        if (maasClient.isRealMode() && diverseTop5.size() >= 2) {
-            Optional<AnchorSelection> aiPicked = pickBestAnchorWithMaas(
-                    storeName, industryType, goal, target, diverseTop5);
-            if (aiPicked.isPresent()) {
-                AnchorSelection picked = aiPicked.get();
-                // 把 AI 拍板选中的搭档放到备选列表首位，保持前后端一致
-                List<AnchorSelection> orderedAlts = new ArrayList<>();
-                orderedAlts.add(picked);
+        // 7. 若已接入真实华为云 MaaS，开放最多 35 款全店健康菜单宽视野，让大模型通读全店并一次挑出 3 个最佳场景搭档
+        if (maasClient.isRealMode() && ranked.size() >= 2) {
+            List<ScoredCandidate> wideCatalog = buildMaasWideCatalog(ranked, 35);
+            List<AnchorSelection> aiPicks = pickTopAnchorsWithMaas(
+                    storeName, industryType, goal, target, wideCatalog);
+            if (!aiPicks.isEmpty()) {
+                List<AnchorSelection> orderedAlts = new ArrayList<>(aiPicks);
+                Set<String> usedSkus = new HashSet<>();
+                for (AnchorSelection pick : aiPicks) {
+                    usedSkus.add(pick.product().getSkuCode().toUpperCase(Locale.ROOT));
+                }
+                // 若大模型返回不足 3 个合法项，按规则多样化候选补足至 3 个供前端一键切换
                 for (AnchorSelection alt : alternativeSelections) {
-                    if (!alt.product().getSkuCode().equalsIgnoreCase(picked.product().getSkuCode())
-                            && orderedAlts.size() < 3) {
+                    if (orderedAlts.size() >= 3) {
+                        break;
+                    }
+                    if (usedSkus.add(alt.product().getSkuCode().toUpperCase(Locale.ROOT))) {
                         orderedAlts.add(alt);
                     }
                 }
-                return new AnchorPlan(picked, orderedAlts);
+                return new AnchorPlan(orderedAlts.get(0), orderedAlts);
             }
         }
 
         AnchorSelection bestSel = alternativeSelections.get(0);
         return new AnchorPlan(bestSel, alternativeSelections);
+    }
+
+    /**
+     * 为真实 MaaS 选品构建“全店宽视野健康菜单”（最多 limit 款）：
+     * 1. 若全店健康商品 <= limit，100% 全量送给大模型通读，绝不受写死规则局限；
+     * 2. 若门店 SKU 较多（如 100+ 菜品），优先保留真实同单共现 Top 10，再按品类/餐饮角色轮询均匀抽样，最后按销量与得分补齐，
+     *    既控制 Token 开销（< 800 Token），又确保跨业态（餐饮/咖啡/披萨/超市）的潜在绝配都能进入大模型视野。
+     */
+    List<ScoredCandidate> buildMaasWideCatalog(List<ScoredCandidate> ranked, int limit) {
+        if (ranked.size() <= limit) {
+            return ranked;
+        }
+        List<ScoredCandidate> catalog = new ArrayList<>(limit);
+        Set<String> seenSkus = new HashSet<>();
+
+        // 第 1 层：优先纳入真实同单共现 Top 10
+        ranked.stream()
+                .filter(c -> c.coOrderCount() > 0)
+                .sorted(Comparator.comparingLong(ScoredCandidate::coOrderCount).reversed()
+                        .thenComparing(Comparator.comparingDouble(ScoredCandidate::lift).reversed()))
+                .limit(10)
+                .forEach(c -> {
+                    if (catalog.size() < limit && seenSkus.add(c.product().getSkuCode())) {
+                        catalog.add(c);
+                    }
+                });
+
+        // 第 2 层：按真实业务品类 + 餐饮角色分桶轮询均匀抽样，避免某一高销量品类占满视野
+        Map<String, List<ScoredCandidate>> buckets = new LinkedHashMap<>();
+        for (ScoredCandidate c : ranked) {
+            String cat = StringUtils.hasText(c.product().getCategory()) ? c.product().getCategory().trim() : "";
+            String bucketKey = (cat.isEmpty() || "招牌单品".equals(cat)) ? c.role().name() : cat;
+            buckets.computeIfAbsent(bucketKey, k -> new ArrayList<>()).add(c);
+        }
+        int round = 0;
+        boolean addedAny = true;
+        while (catalog.size() < limit && addedAny) {
+            addedAny = false;
+            for (List<ScoredCandidate> bucket : buckets.values()) {
+                if (catalog.size() >= limit) {
+                    break;
+                }
+                if (round < bucket.size()) {
+                    ScoredCandidate c = bucket.get(round);
+                    if (seenSkus.add(c.product().getSkuCode())) {
+                        catalog.add(c);
+                    }
+                    addedAny = true;
+                }
+            }
+            round++;
+        }
+
+        // 第 3 层：按综合得分补齐余下名额
+        for (ScoredCandidate c : ranked) {
+            if (catalog.size() >= limit) {
+                break;
+            }
+            if (seenSkus.add(c.product().getSkuCode())) {
+                catalog.add(c);
+            }
+        }
+        return catalog;
     }
 
     /**
@@ -493,61 +561,106 @@ public class MarketingService {
     }
 
     /**
-     * 在真实华为云 MaaS 模式下，从后端已通过去耗材与多角色筛选的 Top 5 白名单中选择最符合餐饮风味常识的搭售主品。
+     * 在真实华为云 MaaS 模式下，开放最多 35 款全店健康在售商品白名单，
+     * 由大模型结合真实业态与消费常识一次性挑选出最多 3 个不同场景的最佳搭档，后端逐一白名单核验防幻觉。
      */
-    private Optional<AnchorSelection> pickBestAnchorWithMaas(
+    private List<AnchorSelection> pickTopAnchorsWithMaas(
             String storeName,
             String industryType,
             String goal,
             StoreProduct target,
-            List<ScoredCandidate> top5) {
+            List<ScoredCandidate> wideCatalog) {
         try {
+            int desiredCount = Math.min(3, wideCatalog.size());
             StringBuilder sb = new StringBuilder();
             sb.append(String.format("门店：%s（业态：%s），营销目标：%s。\n", storeName, industryType, goal));
             sb.append(String.format("当前要促销的目标商品：%s（品类：%s，售价 ¥%.2f）。\n",
                     target.getProductName(), target.getCategory(), target.getUnitPrice().doubleValue()));
-            sb.append("以下是后端已筛选通过的多方向高毛利合法候选搭档（必须严格从中选择 1 个 skuCode）：\n");
+            sb.append("以下是本店已通过去耗材与毛利健康校验的在售商品白名单（必须严格从中选择 skuCode，严禁编造菜单外商品）：\n");
+
             Map<String, ScoredCandidate> whitelist = new LinkedHashMap<>();
-            for (ScoredCandidate c : top5) {
+            for (ScoredCandidate c : wideCatalog) {
                 StoreProduct p = c.product();
                 whitelist.put(p.getSkuCode().toUpperCase(Locale.ROOT), c);
-                String liftDesc = c.lift() > 0 ? String.format("，专属关联度Lift=%.2f", c.lift()) : "";
-                sb.append(String.format("- skuCode=%s | 商品=%s | 角色=%s | 售价=¥%.2f | 毛利率=%.1f%% | 近30天同单=%d次%s\n",
-                        p.getSkuCode(), p.getProductName(), c.role().label,
+                String catLabel = (StringUtils.hasText(p.getCategory()) && !"招牌单品".equals(p.getCategory()))
+                        ? p.getCategory()
+                        : c.role().label;
+                String coInfo = c.coOrderCount() > 0
+                        ? String.format(" | 同单=%d次%s", c.coOrderCount(),
+                        c.lift() >= 1.15 ? String.format("(关联%.1f倍)", c.lift()) : "")
+                        : "";
+                sb.append(String.format("- %s | %s | %s | ¥%.2f | 毛利%.0f%% | 月销%d%s\n",
+                        p.getSkuCode(), p.getProductName(), catLabel,
                         p.getUnitPrice().doubleValue(), c.marginPct().doubleValue(),
-                        c.coOrderCount(), liftDesc));
+                        c.salesQty(), coInfo));
             }
-            sb.append("请严格从真实食客味觉与点餐习惯出发（例如牛排配饮品/浓汤/小吃、辣菜/烤肉配解辣冰饮、咖啡配烘焙甜点，避免奇怪的硬凑搭配），选出最容易让顾客下单的 1 款。\n");
-            sb.append("仅返回紧凑 JSON，不要附加任何说明：{\"skuCode\":\"候选编码\",\"reason\":\"22字以内的通俗口味搭配理由\"}");
+
+            sb.append(String.format(
+                    "请站在真实顾客消费习惯与餐饮/零售搭配常识角度，按推荐度从高到低选出 %d 个不同消费场景的最佳搭档"
+                            + "（例如：主菜配解腻饮品/汤品/小吃，饮品配招牌硬菜或烘焙甜点，零售选互补生活用品；绝不凑生硬搭配）。\n",
+                    desiredCount));
+            sb.append("仅返回紧凑 JSON，不要附加任何解释或 Markdown 标记："
+                    + "{\"picks\":[{\"skuCode\":\"编码1\",\"reason\":\"22字以内接地气搭配理由\"}]}");
 
             MaasClient.CallResult call = maasClient.chatWithMeta(
-                    "你是资深餐饮菜单与套餐研发总监，极其讲究菜品风味、解腻互补与真实点餐场景。必须严格从给定 skuCode 白名单中返回标准 JSON。",
+                    "你是精通餐饮与实体零售的资深商品组合研发总监，深谙真实顾客点单心理与口味/场景搭配。必须严格从给定 skuCode 白名单中选择并返回标准 JSON。",
                     sb.toString(),
                     0.2
             );
             if (!call.isSuccess() || !StringUtils.hasText(call.getContent())) {
-                return Optional.empty();
+                return List.of();
             }
             String jsonText = extractFirstJsonObject(call.getContent());
             if (!StringUtils.hasText(jsonText)) {
-                return Optional.empty();
+                return List.of();
             }
-            JsonNode node = JSON_MAPPER.readTree(jsonText);
-            String chosenSku = node.path("skuCode").asText("").trim();
-            String aiReason = node.path("reason").asText("").trim();
-            ScoredCandidate matched = whitelist.get(chosenSku.toUpperCase(Locale.ROOT));
-            if (matched == null) {
-                return Optional.empty();
+            JsonNode root = JSON_MAPPER.readTree(jsonText);
+            CulinaryRole targetRole = classifyCulinaryRole(target);
+
+            List<AnchorSelection> verified = new ArrayList<>();
+            Set<String> seen = new HashSet<>();
+
+            JsonNode picksNode = root.path("picks");
+            if (picksNode.isArray()) {
+                for (JsonNode item : picksNode) {
+                    if (verified.size() >= 3) {
+                        break;
+                    }
+                    tryAppendVerifiedAiPick(item, whitelist, targetRole, seen, verified);
+                }
             }
-            String finalReason = StringUtils.hasText(aiReason)
-                    ? aiReason
-                    : buildRulePairingReason(classifyCulinaryRole(target), matched, matched.coOrderCount() >= 2);
-            return Optional.of(new AnchorSelection(
-                    matched.product(), finalReason, matched.coOrderCount(), matched.lift(), "MAAS_SMART"));
+            // 兼容大模型偶发返回单选结构 {"skuCode":"...","reason":"..."}
+            if (verified.isEmpty() && root.has("skuCode")) {
+                tryAppendVerifiedAiPick(root, whitelist, targetRole, seen, verified);
+            }
+            return verified;
         } catch (Exception ex) {
-            log.warn("MaaS 智能搭售选品解析失败，自动回退至风味互补与 Lift 关联最优结果: {}", ex.getMessage());
-            return Optional.empty();
+            log.warn("MaaS 宽视野智能搭售选品解析失败，自动回退至本地风味互补与 Lift 关联最优结果: {}", ex.getMessage());
+            return List.of();
         }
+    }
+
+    private void tryAppendVerifiedAiPick(
+            JsonNode node,
+            Map<String, ScoredCandidate> whitelist,
+            CulinaryRole targetRole,
+            Set<String> seen,
+            List<AnchorSelection> out) {
+        String chosenSku = node.path("skuCode").asText("").trim();
+        if (!StringUtils.hasText(chosenSku)) {
+            return;
+        }
+        String key = chosenSku.toUpperCase(Locale.ROOT);
+        ScoredCandidate matched = whitelist.get(key);
+        if (matched == null || !seen.add(key)) {
+            return;
+        }
+        String aiReason = node.path("reason").asText("").trim();
+        String finalReason = StringUtils.hasText(aiReason)
+                ? aiReason
+                : buildRulePairingReason(targetRole, matched, matched.coOrderCount() >= 2);
+        out.add(new AnchorSelection(
+                matched.product(), finalReason, matched.coOrderCount(), matched.lift(), "MAAS_SMART"));
     }
 
     private String extractFirstJsonObject(String raw) {

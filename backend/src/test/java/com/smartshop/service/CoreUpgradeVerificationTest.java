@@ -320,19 +320,27 @@ class CoreUpgradeVerificationTest {
         assertEquals("CO_PURCHASE", bundle.get("selectionSource"));
         assertEquals(35L, bundle.get("coOrderCount"));
 
-        // 2. 真实 MaaS 模式下：模型从后端高毛利白名单中按餐饮常识拍板选品，后端仍确定性锁死价格与毛利
+        // 2. 真实 MaaS 宽视野模式下：模型通读健康菜单并一次返回多搭档，且后端自动过滤幻觉 SKU 并精确锁死毛利
         when(maasClient.isRealMode()).thenReturn(true);
         when(maasClient.chatWithMeta(anyString(), anyString(), eq(0.2)))
                 .thenReturn(MaasClient.CallResult.success(
-                        "{\"skuCode\":\"MAIN002\",\"reason\":\"经典炒饭配冰镇北冰洋，工作餐解腻又管饱\"}", 90L));
+                        "{\"picks\":["
+                                + "{\"skuCode\":\"FAKE_SKU_999\",\"reason\":\"不存在的幻觉菜\"},"
+                                + "{\"skuCode\":\"MAIN002\",\"reason\":\"经典炒饭配冰镇北冰洋，工作餐解腻又管饱\"},"
+                                + "{\"skuCode\":\"MAIN001\",\"reason\":\"香辣烤鱼配汽水，重口聚餐解辣绝配\"}"
+                                + "]}", 90L));
         when(maasClient.chatWithMeta(anyString(), anyString(), eq(0.7)))
                 .thenReturn(MaasClient.CallResult.success("【人气工作餐】扬州炒饭+北冰洋汽水限时特惠！", 180L));
 
         Map<String, Object> aiRes = marketingService.generateCampaign("DRK001", "清滞销", "美团团购");
-        Map<String, Object> aiBundle = (Map<String, Object>) ((Map<String, Object>) aiRes.get("pricingBreakdown")).get("bundle");
-        assertEquals("MAIN002", aiBundle.get("anchorSkuCode"));
+        Map<String, Object> aiBreakdown = (Map<String, Object>) aiRes.get("pricingBreakdown");
+        Map<String, Object> aiBundle = (Map<String, Object>) aiBreakdown.get("bundle");
+        List<Map<String, Object>> aiOptions = (List<Map<String, Object>>) aiBreakdown.get("bundleOptions");
+        assertEquals("MAIN002", aiBundle.get("anchorSkuCode"), "幻觉编码 FAKE_SKU_999 必须被后端白名单拦截，自动采用首个真实合法 AI 推荐");
         assertEquals("MAAS_SMART", aiBundle.get("selectionSource"));
         assertTrue(String.valueOf(aiBundle.get("pairingReason")).contains("工作餐"));
+        assertEquals(2, aiOptions.size());
+        assertEquals("MAIN001", aiOptions.get(1).get("anchorSkuCode"));
         assertEquals("REAL_MAAS", aiRes.get("engineMode"));
 
         // 3. 防止高毛利高销量的「凉拌菠菜」垄断全店：给「香烤牛排」搭配时必须优先选解腻饮品/汤品而非凉拌菠菜，且支持店长自选搭档
