@@ -275,15 +275,26 @@
 
     <!-- 历史归档 -->
     <section class="surface-card history-card">
-      <div class="block-header">
+      <div class="block-header history-header">
         <div>
           <span class="block-title">历史 AI 营销方案归档</span>
           <span class="block-subtitle">点击任意一行或「查看」可展开完整方案与推广文案</span>
         </div>
-        <span class="block-subtitle num-tabular">{{ historyList.length }} 条记录</span>
+        <div class="history-tools">
+          <el-input
+            v-model="historyKeyword"
+            size="small"
+            clearable
+            placeholder="搜索商品、渠道或目标..."
+            style="width: 196px"
+          />
+          <span class="block-subtitle num-tabular">
+            {{ historyKeyword.trim() ? `命中 ${filteredHistoryList.length} / ${historyList.length} 条` : `共 ${historyList.length} 条` }}
+          </span>
+        </div>
       </div>
       <el-table
-        :data="historyList"
+        :data="pagedHistoryList"
         class="history-table"
         style="width: 100%"
         @row-click="openHistoryDetail"
@@ -314,6 +325,17 @@
           </template>
         </el-table-column>
       </el-table>
+      <div v-if="filteredHistoryList.length > 5" class="history-pagination">
+        <el-pagination
+          v-model:current-page="historyPage"
+          v-model:page-size="historyPageSize"
+          :page-sizes="[5, 10, 20]"
+          :total="filteredHistoryList.length"
+          size="small"
+          background
+          layout="sizes, prev, pager, next"
+        />
+      </div>
     </section>
 
     <!-- 历史营销方案完整详情弹窗 -->
@@ -384,6 +406,30 @@ const generating = ref(false)
 const currentResult = ref<any>(null)
 const detailVisible = ref(false)
 const activeHistory = ref<any>(null)
+const historyKeyword = ref('')
+const historyPage = ref(1)
+const historyPageSize = ref(5)
+
+const filteredHistoryList = computed(() => {
+  const kw = historyKeyword.value.trim().toLowerCase()
+  if (!kw) return historyList.value
+  return historyList.value.filter(
+    (item) =>
+      String(item.targetSku || '').toLowerCase().includes(kw) ||
+      String(item.channel || '').toLowerCase().includes(kw) ||
+      String(item.campaignGoal || '').toLowerCase().includes(kw) ||
+      String(item.discountStrategy || '').toLowerCase().includes(kw)
+  )
+})
+
+const pagedHistoryList = computed(() => {
+  const start = (historyPage.value - 1) * historyPageSize.value
+  return filteredHistoryList.value.slice(start, start + historyPageSize.value)
+})
+
+watch([historyKeyword, historyPageSize], () => {
+  historyPage.value = 1
+})
 
 const storeMarginThreshold = computed(() => Number(currentStore.value?.marginThreshold ?? 25))
 
@@ -592,6 +638,7 @@ const handleGenerate = async () => {
       ElMessage.success('可核算毛利策略与推广文案已生成并归档')
     }
     historyList.value = await api.getMarketingList()
+    historyPage.value = 1
   } catch (err: any) {
     ElMessage.error(err.message)
   } finally {
@@ -1030,9 +1077,26 @@ onMounted(() => {
   font-weight: 600;
 }
 
+.history-header {
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.history-tools {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
 .history-table {
   width: 100%;
   cursor: pointer;
+}
+
+.history-pagination {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
 }
 
 .clamp-2 {
