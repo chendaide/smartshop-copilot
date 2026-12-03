@@ -225,21 +225,33 @@
 
           <div class="copy-card">
             <div class="sub-head">
-              <span>{{ currentResult.campaign.channel }} 专属推广文案</span>
-              <span
-                class="pill-badge"
-                :class="currentResult.engineMode === 'REAL_MAAS' ? 'pill-green' : currentResult.degraded ? 'pill-amber' : 'pill-lavender'"
-              >
-                {{
-                  currentResult.engineMode === 'REAL_MAAS'
-                    ? '华为云 MaaS 生成'
-                    : currentResult.degraded
-                      ? 'MaaS 降级 · 模板兜底'
-                      : '智能模板引擎生成'
-                }}
-              </span>
+              <span>{{ copyCardTitle }}</span>
+              <div class="copy-head-actions">
+                <span
+                  class="pill-badge"
+                  :class="currentResult.engineMode === 'REAL_MAAS' ? 'pill-green' : currentResult.degraded ? 'pill-amber' : 'pill-lavender'"
+                >
+                  {{
+                    currentResult.engineMode === 'REAL_MAAS'
+                      ? '华为云 MaaS 生成'
+                      : currentResult.degraded
+                        ? 'MaaS 降级 · 模板兜底'
+                        : '智能模板引擎生成'
+                  }}
+                </span>
+                <button type="button" class="copy-mini-btn" @click="copyText">复制</button>
+              </div>
             </div>
-            <pre class="copy-pre">{{ currentResult.campaign.copywriting }}</pre>
+
+            <div class="copy-preview">
+              <div v-if="parsedCopy.headline" class="copy-headline">{{ parsedCopy.headline }}</div>
+              <div class="copy-paragraphs">
+                <p v-for="(para, idx) in parsedCopy.paragraphs" :key="idx">{{ para }}</p>
+              </div>
+              <div v-if="parsedCopy.hashtags.length" class="copy-tags">
+                <span v-for="(tag, idx) in parsedCopy.hashtags" :key="idx" class="copy-tag">{{ tag }}</span>
+              </div>
+            </div>
           </div>
         </template>
 
@@ -308,6 +320,54 @@ const strategyLines = computed(() => {
       }
       return { label: idx === 0 ? '单品建议' : '套餐建议', body: line }
     })
+})
+
+// 推广文案卡片标题（按渠道更贴合真实使用场景）
+const copyCardTitle = computed(() => {
+  const ch = currentResult.value?.campaign?.channel || ''
+  if (ch === '抖音短视频') return '抖音团购种草配文'
+  if (ch === '微信社群') return '微信老客群通知文案'
+  return `${ch || '美团团购'} 推广文案`
+})
+
+// 将推广文案结构化拆解为“主标题 + 自然段落 + 底部话题胶囊”，视觉层级更清爽
+const parsedCopy = computed(() => {
+  const raw = String(currentResult.value?.campaign?.copywriting || '').trim()
+  if (!raw) return { headline: '', paragraphs: [] as string[], hashtags: [] as string[] }
+
+  const lines = raw
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter(Boolean)
+
+  const hashtags: string[] = []
+  const bodyLines: string[] = []
+
+  for (const line of lines) {
+    // 识别独立的话题标签行（如 #美团高分好店 #今日必点 #香烤牛排）
+    const tagMatches = line.match(/#[^\s#]+/g)
+    if (tagMatches && line.replace(/#[^\s#]+/g, '').trim() === '') {
+      hashtags.push(...tagMatches)
+      continue
+    }
+    // 顺手清理偶发遗留的短横线前缀，保持自然阅读体验
+    const cleaned = line.replace(/^[-*•]\s+/, '').trim()
+    if (cleaned) {
+      bodyLines.push(cleaned)
+    }
+  }
+
+  if (!bodyLines.length) {
+    return { headline: '', paragraphs: [], hashtags }
+  }
+  if (bodyLines.length === 1) {
+    return { headline: '', paragraphs: bodyLines, hashtags }
+  }
+  return {
+    headline: bodyLines[0],
+    paragraphs: bodyLines.slice(1),
+    hashtags
+  }
 })
 
 const goalOptions = [
@@ -790,18 +850,81 @@ onMounted(() => {
 }
 
 .copy-card {
-  padding: 16px 18px;
+  padding: 18px 20px;
   border-radius: 14px;
-  background: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.72);
   border: 1px solid var(--glass-border);
 }
 
-.copy-pre {
-  white-space: pre-wrap;
-  font-family: inherit;
+.copy-head-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.copy-mini-btn {
+  border: 1px solid var(--border-hairline);
+  background: rgba(255, 255, 255, 0.9);
+  color: var(--ink-secondary);
+  font-size: 11.5px;
+  font-weight: 600;
+  padding: 3px 10px;
+  border-radius: 999px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.copy-mini-btn:hover {
+  border-color: var(--brand-blue);
+  color: var(--brand-blue);
+  background: rgba(239, 246, 255, 0.9);
+}
+
+.copy-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  margin-top: 6px;
+}
+
+.copy-headline {
+  font-size: 15.5px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  line-height: 1.5;
+  padding-left: 11px;
+  border-left: 3px solid var(--brand-blue);
+}
+
+.copy-paragraphs {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.copy-paragraphs p {
+  margin: 0;
   font-size: 13.5px;
-  line-height: 1.8;
-  color: #1e293b;
+  line-height: 1.85;
+  color: #334155;
+}
+
+.copy-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 4px;
+}
+
+.copy-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px 10px;
+  border-radius: 999px;
+  background: rgba(237, 233, 254, 0.75);
+  color: #5b21b6;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 .empty-preview {

@@ -191,18 +191,26 @@ public class MarketingService {
         if (bundleBreakdown != null && bundleBreakdown.get("pairingReason") != null) {
             prompt.append("推荐搭售依据：").append(bundleBreakdown.get("pairingReason")).append("\n");
         }
+        String channelStyleGuide = switch (targetChannel) {
+            case "抖音短视频" -> "写作风格：直接可复制到抖音视频配文/团购挂载正文的口语化种草文案（严禁写成“镜头1/镜头2/分镜脚本”形式），引导点击左下角团购囤券，文末附 3 个 #话题 标签。";
+            case "微信社群" -> "写作风格：像真实店长发在老客微信群里的亲切通知，口吻真诚自然、方便群内接龙预留，不要在末尾加 #话题 标签。";
+            default -> "写作风格：直接可放到美团团购详情页的种草推广文案，突出菜品卖点、清晰优惠价/套餐价与随时退保障，文末附 3 个 #话题 标签。";
+        };
         prompt.append("后端已精确核算的定价格局（文案中涉及价格必须严格一致，禁止擅自改价）：\n");
         prompt.append(discountStrategy).append("\n");
-        prompt.append("注意：营销目标（如“清滞销”）仅供内部运营参考，严禁在面向顾客的推广文案中直接出现“清滞销”等内部字眼。\n");
-        prompt.append("请直接输出一段可直接复制发布的高转化营销推广文案（150~260字，包含吸引眼球的标题、贴合品类的卖点、准确优惠价与行动号召，以及 3 个话题标签）。");
+        prompt.append(channelStyleGuide).append("\n");
+        prompt.append("排版与措辞红线：\n");
+        prompt.append("1. 营销目标（如“清滞销”）仅供内部运营参考，严禁在面向顾客的文案中出现“清滞销”等内部字眼；\n");
+        prompt.append("2. 严禁使用【】、「」、**、- 列表符等机械符号，禁止写成拍摄分镜脚本；\n");
+        prompt.append("3. 第 1 行输出一句简洁吸睛的标题（25字以内），空一行后分 2~3 个自然短段落写卖点、准确价格与行动引导（总计 120~220 字）。");
 
         MaasClient.CallResult maasCall = maasClient.chatWithMeta(
-                "你是精通本地生活餐饮零售运营的资深增长专家，擅长美团团购、抖音短视频和微信社群高转化文案。必须严格遵守给定的促销定价数字，切合商品真实品类场景。",
+                "你是精通本地生活餐饮零售运营的资深文案专家，擅长撰写可直接发布到美团团购、抖音配文和微信老客群的真诚自然高转化文案。必须严格遵守给定的促销定价数字，不使用方括号与 Markdown 符号。",
                 prompt.toString(),
                 0.7
         );
         if (maasCall.isSuccess()) {
-            copywriting = maasCall.getContent();
+            copywriting = sanitizeCopywriting(maasCall.getContent());
             engineMode = "REAL_MAAS";
         } else {
             copywriting = buildDefaultCopywriting(product, goal, targetChannel, promoPrice, belowMarginRedline, bundleBreakdown);
@@ -1055,46 +1063,80 @@ public class MarketingService {
             boolean belowMarginRedline,
             Map<String, Object> bundle) {
 
-        String customerFacingTheme = switch (goal) {
+        String themeTitle = switch (goal) {
             case "清滞销" -> "今日限时鲜享特惠";
             case "拉新客" -> "新客到店尝鲜福利";
             default -> "老客专属宠粉回馈";
         };
 
-        boolean useBundlePitch = belowMarginRedline && bundle != null;
-        String offerHeadline = useBundlePitch
-                ? String.format("%s + %s 超值双品套餐原价 ¥%.2f，限时套餐价仅 ¥%.2f，立省 ¥%.2f",
-                bundle.get("anchorProductName"), p.getProductName(),
-                ((BigDecimal) bundle.get("bundleOriginalPrice")).doubleValue(),
-                ((BigDecimal) bundle.get("bundlePromoPrice")).doubleValue(),
-                ((BigDecimal) bundle.get("bundleDiscountAmount")).doubleValue())
-                : String.format("%s 原价 ¥%.2f，限时福利价仅 ¥%.1f",
-                p.getProductName(), p.getUnitPrice().doubleValue(), promoPrice.doubleValue());
+        String name = p.getProductName();
+        String origPriceText = formatMoney(p.getUnitPrice());
+        String promoPriceText = formatMoney(promoPrice);
+        boolean hasBundle = bundle != null && bundle.get("anchorProductName") != null;
+        String anchorName = hasBundle ? String.valueOf(bundle.get("anchorProductName")) : "";
+        String bundleOrigText = hasBundle ? formatMoney((BigDecimal) bundle.get("bundleOriginalPrice")) : "";
+        String bundlePromoText = hasBundle ? formatMoney((BigDecimal) bundle.get("bundlePromoPrice")) : "";
+        String bundleSaveText = hasBundle ? formatMoney((BigDecimal) bundle.get("bundleDiscountAmount")) : "";
+        String hashTagName = name.replaceAll("\\s+", "");
+
+        String offerParagraph;
+        if (belowMarginRedline && hasBundle) {
+            offerParagraph = String.format(
+                    "人气组合 %s + %s 原价 ¥%s，今天组合套餐价只要 ¥%s，直接立省 ¥%s，一份价钱一次尝到两道招牌美味。",
+                    anchorName, name, bundleOrigText, bundlePromoText, bundleSaveText);
+        } else if (hasBundle) {
+            offerParagraph = String.format(
+                    "招牌 %s 原价 ¥%s，今日单品活动价仅需 ¥%s；想吃得更丰盛，推荐直接选 %s + %s 双品套餐，原价 ¥%s，套餐价 ¥%s，立省 ¥%s。",
+                    name, origPriceText, promoPriceText, anchorName, name, bundleOrigText, bundlePromoText, bundleSaveText);
+        } else {
+            offerParagraph = String.format(
+                    "招牌 %s 原价 ¥%s，今日活动福利价仅需 ¥%s，品质分量一点不缩水。",
+                    name, origPriceText, promoPriceText);
+        }
 
         if ("抖音短视频".equals(channel)) {
-            return String.format("""
-                    【镜头 1 · 前 3 秒吸睛】特写镜头对准刚出炉的 %s：附近吃货先别划走！店里今天开启%s！
-                    【镜头 2 · 清晰福利】%s，每日新鲜现做、分量扎实，性价比直接拉满！
-                    【镜头 3 · 行动号召】点击左下角门店团购定位直接囤券，支持随时退过期退，今日限量供应先到先得！
-                    #宝藏小店 #本地美食推荐 #%s
-                    """, p.getProductName(), customerFacingTheme, offerHeadline, p.getProductName());
+            String headline = (belowMarginRedline && hasBundle)
+                    ? String.format("附近吃货快看，%s + %s 套餐今天直降 ¥%s", anchorName, name, bundleSaveText)
+                    : String.format("附近吃货注意，%s 今天限时 ¥%s 就能拿下", name, promoPriceText);
+            return String.format(
+                    "%s\n\n%s\n\n每日新鲜现做、用料扎实，点击左下角门店团购即可囤券，支持随时退和过期自动退，今日限量供应先到先得。\n\n#本地美食推荐 #宝藏小店 #%s",
+                    headline, offerParagraph, hashTagName);
         }
+
         if ("微信社群".equals(channel)) {
-            return String.format("""
-                    【%s｜今日限时】
-                    群里各位朋友大家好！门店今天给大家准备了专享小福利：
-                    - %s；
-                    - 每日新鲜备料现做，支持到店堂食与小程序提前下单免排队；
-                    - 活动仅限今日营业时间内有效，群内回复“1”可提前为您预留！
-                    """, customerFacingTheme, offerHeadline);
+            String headline = String.format("各位老朋友，店里今天准备了%s", themeTitle);
+            return String.format(
+                    "%s\n\n%s\n\n都是当天新鲜备料现做，支持到店堂食和小程序提前下单免排队。活动仅限今日营业时间内有效，需要的朋友直接在群里回复 1，我提前帮大家留好。",
+                    headline, offerParagraph);
         }
-        return String.format("""
-                【%s】%s
-                - 门店诚意人气福利，每日新鲜备料、口味在线；
-                - 支持堂食与到店自提，未核销自动退，放心囤券无负担；
-                - 点击下方“立即抢购”锁定今日优惠名额！
-                #美团高分好店 #今日必点 #%s
-                """, customerFacingTheme, offerHeadline, p.getCategory());
+
+        String headline = (belowMarginRedline && hasBundle)
+                ? String.format("%s：%s + %s 双品套餐 ¥%s", themeTitle, anchorName, name, bundlePromoText)
+                : String.format("%s：%s 限时特惠 ¥%s", themeTitle, name, promoPriceText);
+        return String.format(
+                "%s\n\n%s\n\n门店每日新鲜备料现做，堂食与到店自提均可使用，未核销随时自动退。点击下方立即抢购，锁定今日优惠名额。\n\n#美团高分好店 #今日必点 #%s",
+                headline, offerParagraph, hashTagName);
+    }
+
+    /**
+     * 轻度清洗大模型偶发输出的 Markdown 强调符号或多余方括号，保持可直接复制发布的自然排版。
+     */
+    private String sanitizeCopywriting(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return "";
+        }
+        return raw.replace("**", "")
+                .replaceAll("(?m)^\\s*[-*]\\s+", "")
+                .replaceAll("\\n{3,}", "\n\n")
+                .trim();
+    }
+
+    private String formatMoney(BigDecimal val) {
+        if (val == null) {
+            return "0";
+        }
+        BigDecimal normalized = val.setScale(2, RoundingMode.HALF_UP).stripTrailingZeros();
+        return normalized.scale() < 0 ? normalized.setScale(0, RoundingMode.HALF_UP).toPlainString() : normalized.toPlainString();
     }
 
     private BigDecimal calcMarginPct(BigDecimal price, BigDecimal cost) {
