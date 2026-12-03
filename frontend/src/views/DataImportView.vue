@@ -328,6 +328,32 @@
           </span>
         </div>
 
+        <!-- 最近一次导入动态卡片 / 空白店支持格式速览 -->
+        <div v-if="storeDataSummary.latestBatch" class="latest-batch-box">
+          <div class="lb-head">
+            <span class="lb-label">最近一次导入</span>
+            <span class="lb-time num-tabular">{{ formatShortTime(storeDataSummary.latestBatch.createdAt) }}</span>
+          </div>
+          <div class="lb-file" :title="storeDataSummary.latestBatch.fileName">
+            {{ storeDataSummary.latestBatch.fileName }}
+          </div>
+          <div class="lb-meta num-tabular">
+            本次入库 {{ Number(storeDataSummary.latestBatch.importedRows || 0).toLocaleString() }} 条 · 新增
+            {{ Number(storeDataSummary.latestBatch.newSkuCount || 0) }} 款商品
+          </div>
+        </div>
+        <div v-else class="latest-batch-box">
+          <div class="lb-head">
+            <span class="lb-label">支持直接导入的账单来源</span>
+          </div>
+          <div class="lb-sources">
+            <span>美团外卖</span>
+            <span>饿了么</span>
+            <span>客如云 POS</span>
+            <span>Excel / CSV</span>
+          </div>
+        </div>
+
         <div class="side-action-wrap">
           <button
             v-if="storeDataSummary.totalImportedRows > 0"
@@ -543,7 +569,8 @@ const storeDataSummary = computed(() => {
     activeBatches: active.length,
     totalImportedRows: active.reduce((sum, b) => sum + Number(b.importedRows || 0), 0),
     totalNewSkus: active.reduce((sum, b) => sum + Number(b.newSkuCount || 0), 0),
-    latestDateRange: active.find((b) => b.alignedDateRange)?.alignedDateRange || ''
+    latestDateRange: active.find((b) => b.alignedDateRange)?.alignedDateRange || '',
+    latestBatch: active[0] || null
   }
 })
 
@@ -576,9 +603,9 @@ const loadBatches = async () => {
 }
 
 const getImportTypeLabel = (type: string) => {
-  if (type === 'SMART_ETL') return 'AI Smart ETL'
+  if (type === 'SMART_ETL') return '智能导入'
   if (type === 'CSV') return '标准 CSV'
-  if (type === 'DEMO') return '示例数据集'
+  if (type === 'DEMO') return '体验数据'
   return type || '未知'
 }
 
@@ -1169,7 +1196,66 @@ onMounted(() => {
 
 .side-action-wrap {
   margin-top: auto;
-  padding-top: 16px;
+  padding-top: 14px;
+}
+
+.latest-batch-box {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.lb-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.lb-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.lb-time {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.lb-file {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.lb-meta {
+  font-size: 11.5px;
+  color: var(--ink-secondary);
+}
+
+.lb-sources {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.lb-sources span {
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(239, 246, 255, 0.9);
+  color: #1d4ed8;
+  font-size: 11.5px;
+  font-weight: 600;
 }
 
 .import-grid.is-step1 .step-body {
