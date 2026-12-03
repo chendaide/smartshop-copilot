@@ -274,23 +274,98 @@
     </div>
 
     <!-- 历史归档 -->
-    <section class="surface-card">
+    <section class="surface-card history-card">
       <div class="block-header">
-        <span class="block-title">历史 AI 营销方案归档</span>
+        <div>
+          <span class="block-title">历史 AI 营销方案归档</span>
+          <span class="block-subtitle">点击任意一行或「查看」可展开完整方案与推广文案</span>
+        </div>
         <span class="block-subtitle num-tabular">{{ historyList.length }} 条记录</span>
       </div>
-      <el-table :data="historyList" style="width: 100%">
-        <el-table-column prop="targetSku" label="目标商品" width="168" />
-        <el-table-column label="营销目标" width="108">
-          <template #default="{ row }">
-            <span class="pill-badge pill-lavender">{{ row.campaignGoal }}</span>
-          </template>
-        </el-table-column>
-        <el-table-column prop="channel" label="投放渠道" width="112" />
-        <el-table-column prop="discountStrategy" label="定价与组合策略" min-width="250" show-overflow-tooltip />
-        <el-table-column prop="copywriting" label="推广文案预览" min-width="280" show-overflow-tooltip />
-      </el-table>
+      <div class="history-table-wrap">
+        <el-table
+          :data="historyList"
+          class="history-table"
+          @row-click="openHistoryDetail"
+        >
+          <el-table-column prop="targetSku" label="目标商品" width="180" />
+          <el-table-column label="营销目标" width="96">
+            <template #default="{ row }">
+              <span class="pill-badge pill-lavender">{{ row.campaignGoal }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column prop="channel" label="投放渠道" width="106" />
+          <el-table-column label="定价与组合策略" min-width="290">
+            <template #default="{ row }">
+              <div class="clamp-2">{{ row.discountStrategy }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="推广文案预览" min-width="310">
+            <template #default="{ row }">
+              <div class="clamp-2">{{ row.copywriting }}</div>
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="128" align="right">
+            <template #default="{ row }">
+              <div class="history-actions" @click.stop>
+                <button type="button" class="copy-mini-btn" @click="openHistoryDetail(row)">查看</button>
+                <button type="button" class="copy-mini-btn" @click="copyHistoryText(row.copywriting)">复制</button>
+              </div>
+            </template>
+          </el-table-column>
+        </el-table>
+      </div>
     </section>
+
+    <!-- 历史营销方案完整详情弹窗 -->
+    <el-dialog
+      v-model="detailVisible"
+      width="640px"
+      align-center
+      destroy-on-close
+      :title="activeHistory ? `${activeHistory.targetSku} · ${activeHistory.channel} 方案详情` : '历史营销方案详情'"
+    >
+      <template v-if="activeHistory">
+        <div class="dialog-meta">
+          <span class="pill-badge pill-lavender">{{ activeHistory.campaignGoal }}</span>
+          <span class="pill-badge pill-blue">{{ activeHistory.channel }}</span>
+        </div>
+
+        <div class="strategy-card">
+          <div class="sub-head">
+            <span>推荐定价与套餐方案</span>
+          </div>
+          <div class="strategy-lines">
+            <div
+              v-for="(line, idx) in activeHistoryStrategyLines"
+              :key="idx"
+              class="strategy-line"
+            >
+              <span class="strategy-tag">{{ line.label }}</span>
+              <span class="strategy-text">{{ line.body }}</span>
+            </div>
+          </div>
+        </div>
+
+        <div class="copy-card">
+          <div class="sub-head">
+            <span>完整推广文案</span>
+            <button type="button" class="copy-mini-btn" @click="copyHistoryText(activeHistory.copywriting)">
+              一键复制文案
+            </button>
+          </div>
+          <div class="copy-preview">
+            <div v-if="activeHistoryCopy.headline" class="copy-headline">{{ activeHistoryCopy.headline }}</div>
+            <div class="copy-paragraphs">
+              <p v-for="(para, idx) in activeHistoryCopy.paragraphs" :key="idx">{{ para }}</p>
+            </div>
+            <div v-if="activeHistoryCopy.hashtags.length" class="copy-tags">
+              <span v-for="(tag, idx) in activeHistoryCopy.hashtags" :key="idx" class="copy-tag">{{ tag }}</span>
+            </div>
+          </div>
+        </div>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -308,12 +383,14 @@ const alerts = ref<any[]>([])
 const historyList = ref<any[]>([])
 const generating = ref(false)
 const currentResult = ref<any>(null)
+const detailVisible = ref(false)
+const activeHistory = ref<any>(null)
 
 const storeMarginThreshold = computed(() => Number(currentStore.value?.marginThreshold ?? 25))
 
-// 将定价策略按行拆分为清晰要点，去除满屏方括号，方便店长一眼看懂
-const strategyLines = computed(() => {
-  const raw = String(currentResult.value?.campaign?.discountStrategy || '').trim()
+// 复用策略分条解析函数（当前结果卡片与历史详情弹窗共用）
+const parseStrategyLines = (rawInput: unknown) => {
+  const raw = String(rawInput || '').trim()
   if (!raw) return []
   return raw
     .split(/\n+/)
@@ -326,19 +403,11 @@ const strategyLines = computed(() => {
       }
       return { label: idx === 0 ? '单品建议' : '套餐建议', body: line }
     })
-})
+}
 
-// 推广文案卡片标题（按渠道更贴合真实使用场景）
-const copyCardTitle = computed(() => {
-  const ch = currentResult.value?.campaign?.channel || ''
-  if (ch === '抖音短视频') return '抖音团购种草配文'
-  if (ch === '微信社群') return '微信老客群通知文案'
-  return `${ch || '美团团购'} 推广文案`
-})
-
-// 将推广文案结构化拆解为“主标题 + 自然段落 + 底部话题胶囊”，视觉层级更清爽
-const parsedCopy = computed(() => {
-  const raw = String(currentResult.value?.campaign?.copywriting || '').trim()
+// 复用推广文案结构化解析函数（主标题 + 自然段落 + 话题胶囊）
+const parseCopyText = (rawInput: unknown) => {
+  const raw = String(rawInput || '').trim()
   if (!raw) return { headline: '', paragraphs: [] as string[], hashtags: [] as string[] }
 
   const lines = raw
@@ -350,13 +419,11 @@ const parsedCopy = computed(() => {
   const bodyLines: string[] = []
 
   for (const line of lines) {
-    // 识别独立的话题标签行（如 #美团高分好店 #今日必点 #香烤牛排）
     const tagMatches = line.match(/#[^\s#]+/g)
     if (tagMatches && line.replace(/#[^\s#]+/g, '').trim() === '') {
       hashtags.push(...tagMatches)
       continue
     }
-    // 顺手清理偶发遗留的短横线前缀，保持自然阅读体验
     const cleaned = line.replace(/^[-*•]\s+/, '').trim()
     if (cleaned) {
       bodyLines.push(cleaned)
@@ -374,7 +441,21 @@ const parsedCopy = computed(() => {
     paragraphs: bodyLines.slice(1),
     hashtags
   }
+}
+
+const strategyLines = computed(() => parseStrategyLines(currentResult.value?.campaign?.discountStrategy))
+
+// 推广文案卡片标题（按渠道更贴合真实使用场景）
+const copyCardTitle = computed(() => {
+  const ch = currentResult.value?.campaign?.channel || ''
+  if (ch === '抖音短视频') return '抖音团购种草配文'
+  if (ch === '微信社群') return '微信老客群通知文案'
+  return `${ch || '美团团购'} 推广文案`
 })
+
+const parsedCopy = computed(() => parseCopyText(currentResult.value?.campaign?.copywriting))
+const activeHistoryStrategyLines = computed(() => parseStrategyLines(activeHistory.value?.discountStrategy))
+const activeHistoryCopy = computed(() => parseCopyText(activeHistory.value?.copywriting))
 
 const goalOptions = [
   { label: '清滞销', value: '清滞销' },
@@ -528,6 +609,17 @@ const switchBundleAnchor = async (anchorSkuCode: string) => {
 
 const copyText = async () => {
   const text = currentResult.value?.campaign?.copywriting
+  if (!text) return
+  await navigator.clipboard.writeText(text)
+  ElMessage.success('推广文案已复制到剪贴板')
+}
+
+const openHistoryDetail = (row: any) => {
+  activeHistory.value = row
+  detailVisible.value = true
+}
+
+const copyHistoryText = async (text: string) => {
   if (!text) return
   await navigator.clipboard.writeText(text)
   ElMessage.success('推广文案已复制到剪贴板')
@@ -937,6 +1029,41 @@ onMounted(() => {
   color: #5b21b6;
   font-size: 12px;
   font-weight: 600;
+}
+
+.history-table-wrap {
+  width: 100%;
+  overflow-x: auto;
+  padding-bottom: 4px;
+}
+
+.history-table {
+  min-width: 1080px;
+  cursor: pointer;
+}
+
+.clamp-2 {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 1.55;
+  color: var(--ink-secondary);
+  white-space: pre-line;
+}
+
+.history-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.dialog-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
 }
 
 .empty-preview {
