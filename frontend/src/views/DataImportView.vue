@@ -322,51 +322,32 @@
           <span>
             {{
               storeDataSummary.latestDateRange
-                ? `最近覆盖周期：${storeDataSummary.latestDateRange}`
-                : '当前为空白门店，上传任意 POS / 外卖账单即可启用诊断'
+                ? `覆盖周期：${storeDataSummary.latestDateRange}`
+                : '当前为空白门店，上传账单即可启用诊断'
             }}
           </span>
         </div>
 
-        <div class="feature-stack">
-          <div class="feature-item">
-            <span class="f-dot blue"></span>
-            <div>
-              <strong>不挑表格格式：</strong>美团、饿了么、客如云或自定义 Excel / CSV 都能直接上传，无需提前改表头。
-            </div>
-          </div>
-          <div class="feature-item">
-            <span class="f-dot purple"></span>
-            <div>
-              <strong>大账单轻松导：</strong>支持 10 万行以上大表格自动分批写入，实时显示导入进度不卡顿。
-            </div>
-          </div>
-          <div class="feature-item">
-            <span class="f-dot green"></span>
-            <div>
-              <strong>防重复可撤销：</strong>同一份账单重复上传自动跳过；导错随时在下方一键撤销对应批次。
-            </div>
-          </div>
+        <div class="side-action-wrap">
+          <button
+            v-if="storeDataSummary.totalImportedRows > 0"
+            type="button"
+            class="btn-ink reset-btn"
+            @click="router.push('/dashboard')"
+          >
+            前往经营诊断大屏 →
+          </button>
+
+          <button
+            v-else
+            type="button"
+            class="btn-ghost reset-btn"
+            :disabled="resetting"
+            @click="handleInitDemo"
+          >
+            {{ resetting ? '正在生成体验数据...' : '暂无账单？先填充 30 天体验数据' }}
+          </button>
         </div>
-
-        <button
-          v-if="storeDataSummary.totalImportedRows > 0"
-          type="button"
-          class="btn-ink reset-btn"
-          @click="router.push('/dashboard')"
-        >
-          前往经营诊断大屏 →
-        </button>
-
-        <button
-          v-else
-          type="button"
-          class="btn-ghost reset-btn"
-          :disabled="resetting"
-          @click="handleInitDemo"
-        >
-          {{ resetting ? '正在生成体验数据...' : '暂无本地账单？填充 30 天空白店示例数据' }}
-        </button>
 
         <div v-if="demoResult" class="success-banner">
           {{ demoResult.message }}
@@ -1180,9 +1161,15 @@ onMounted(() => {
   align-items: stretch;
 }
 
-.import-grid.is-step1 .etl-card {
+.import-grid.is-step1 .etl-card,
+.import-grid.is-step1 .demo-side-card {
   display: flex;
   flex-direction: column;
+}
+
+.side-action-wrap {
+  margin-top: auto;
+  padding-top: 16px;
 }
 
 .import-grid.is-step1 .step-body {
@@ -1277,7 +1264,7 @@ onMounted(() => {
   border: 1.5px dashed rgba(99, 102, 241, 0.35);
   border-radius: 16px;
   background: var(--bg-subtle);
-  padding: 52px 24px;
+  padding: 28px 24px;
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
