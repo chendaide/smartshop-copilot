@@ -87,7 +87,7 @@
         </el-form>
 
         <div class="guard-note">
-          <strong>确定性毛利守底：</strong>全部安全底价、套餐组合售价与折后毛利率均由后端基于当前门店真实成本核算；低毛利品自动锁定原价并匹配高毛利明星品搭售，大模型严禁擅自改价。
+          <strong>防亏本说明：</strong>所有单品底价、套餐售价与折后毛利率都由系统按门店真实成本精确算出；低于红线的菜自动锁死原价不准直降，改用高毛利招牌菜搭售保利，大模型只负责写文案不改价。
         </div>
       </section>
 
@@ -209,7 +209,13 @@
           <div class="strategy-card">
             <div class="sub-head">
               <span>推荐定价与套餐方案</span>
-              <span class="pill-badge pill-green">系统自动守底核算</span>
+              <span class="pill-badge pill-green">
+                {{
+                  currentResult.pricingBreakdown?.belowMarginRedline
+                    ? '单品禁直降 · 套餐保利'
+                    : `已守住 ${storeMarginThreshold}% 毛利红线`
+                }}
+              </span>
             </div>
             <div class="strategy-lines">
               <div
@@ -562,7 +568,13 @@ onMounted(() => {
 .marketing-grid {
   display: grid;
   grid-template-columns: 380px 1fr;
+  align-items: start;
   gap: 18px;
+}
+
+.config-card {
+  position: sticky;
+  top: 18px;
 }
 
 .seg-group {
@@ -963,6 +975,10 @@ onMounted(() => {
 @media (max-width: 1080px) {
   .marketing-grid {
     grid-template-columns: 1fr;
+  }
+
+  .config-card {
+    position: static;
   }
 
   .price-grid {
