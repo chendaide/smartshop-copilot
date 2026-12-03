@@ -9,7 +9,7 @@
       </div>
     </div>
 
-    <div class="import-grid">
+    <div class="import-grid" :class="{ 'is-step1': currentStep === 1 }">
       <!-- 左侧：3 步向导式账单导入卡片 -->
       <section class="surface-card etl-card">
         <div class="block-header">
@@ -1174,6 +1174,41 @@ onMounted(() => {
   grid-template-columns: 1.55fr 0.85fr;
   gap: 20px;
   align-items: start;
+}
+
+.import-grid.is-step1 {
+  align-items: stretch;
+}
+
+.import-grid.is-step1 .etl-card {
+  display: flex;
+  flex-direction: column;
+}
+
+.import-grid.is-step1 .step-body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.import-grid.is-step1 .clean-upload {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+}
+
+.import-grid.is-step1 .clean-upload :deep(.el-upload) {
+  flex: 1;
+  display: flex;
+  width: 100%;
+}
+
+.import-grid.is-step1 .clean-upload :deep(.el-upload-dragger) {
+  flex: 1;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
 }
 
 .etl-title-group {
