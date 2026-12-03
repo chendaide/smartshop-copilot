@@ -2,21 +2,18 @@
   <div class="import-page">
     <div class="page-head">
       <div>
-        <h1 class="page-title">数据接入 · AI 智能清洗台</h1>
+        <h1 class="page-title">账单导入</h1>
         <p class="page-sub">
-          拖入任意表头格式的 .xlsx / .xls / .csv 原始账单，AI 自动识别字段映射、推导毛利并建档入库至当前门店
+          上传收银机或外卖平台导出的 Excel / CSV 销售账单，系统自动识别列名、补全毛利并导入当前门店
         </p>
       </div>
     </div>
 
     <div class="import-grid">
-      <!-- 左侧：3 步向导式 AI Smart ETL 接入台 -->
+      <!-- 左侧：3 步向导式账单导入卡片 -->
       <section class="surface-card etl-card">
         <div class="block-header">
-          <div class="etl-title-group">
-            <span class="block-title">AI 异构账单智能接入（Smart ETL）</span>
-            <span class="pill-badge pill-blue">零代码自适应</span>
-          </div>
+          <span class="block-title">上传销售账单</span>
           <a href="/api/data/template-csv" download class="link-action">下载标准 CSV 模板</a>
         </div>
 
@@ -24,22 +21,22 @@
         <div class="step-strip">
           <div class="step-pill" :class="{ active: currentStep === 1, done: currentStep > 1 }">
             <span class="step-num num-tabular">1</span>
-            <span>上传任意账单</span>
+            <span>上传账单</span>
           </div>
           <span class="step-arrow">→</span>
           <div class="step-pill" :class="{ active: currentStep === 2, done: currentStep > 2 }">
             <span class="step-num num-tabular">2</span>
-            <span>AI 映射与清洗策略</span>
+            <span>核对列名与设置</span>
           </div>
           <span class="step-arrow">→</span>
           <div class="step-pill" :class="{ active: currentStep === 3 }">
             <span class="step-num num-tabular">3</span>
-            <span>清洗入库报告</span>
+            <span>完成入库</span>
           </div>
         </div>
 
         <!-- Step 1：上传任意 .xlsx / .xls / .csv 账单 -->
-        <div v-if="currentStep === 1" class="step-body" v-loading="parsingFile" element-loading-text="正在解析工作表并调用 AI 识别表头...">
+        <div v-if="currentStep === 1" class="step-body" v-loading="parsingFile" element-loading-text="正在解析表格并识别列名...">
           <el-upload
             drag
             :show-file-list="false"
@@ -55,22 +52,19 @@
                   <line x1="12" y1="3" x2="12" y2="15" />
                 </svg>
               </div>
-              <div class="upload-title">将任意 POS / 外卖 Excel 或 CSV 拖到此处，或 <span>点击选择文件</span></div>
+              <div class="upload-title">将收银 / 外卖 Excel 或 CSV 拖到此处，或 <span>点击选择文件</span></div>
               <div class="upload-tip">
-                支持 .xlsx / .xls / .csv（含纯英文 POS 账单、美团/饿了么/客如云导出表），浏览器本地极速解析表头并由 AI 自动映射
+                支持 .xlsx / .xls / .csv（美团、饿了么、客如云或任意中英文自定义表格），无需提前修改表头
               </div>
             </div>
           </el-upload>
 
-          <div class="etl-highlights">
-            <div class="hl-chip">自动识别中英文异构表头</div>
-            <div class="hl-chip">支持 10 万+ 行全量自动分片入库</div>
-            <div class="hl-chip">分品类成本与毛利智能推导</div>
-            <div class="hl-chip">新 SKU 自动建档与按批次可回滚</div>
-          </div>
+          <p class="upload-foot-hint">
+            重复导入同一份账单会自动跳过，不会重复入账；导错可随时在下方历史记录中一键撤销。
+          </p>
         </div>
 
-        <!-- Step 2：AI 字段映射核对与清洗策略 -->
+        <!-- Step 2：列名核对与导入设置 -->
         <div v-else-if="currentStep === 2" class="step-body">
           <div class="file-summary-bar">
             <div class="file-meta">
@@ -79,7 +73,7 @@
                 共 {{ rawDataRows.length.toLocaleString() }} 行 · {{ parsedHeaders.length }} 列
               </span>
               <span class="pill-badge" :class="engineMode === 'REAL_MAAS' ? 'pill-green' : 'pill-lavender'">
-                {{ engineMode === 'REAL_MAAS' ? '华为云 MaaS 智能识别' : '多语言语义引擎识别' }}
+                {{ engineMode === 'REAL_MAAS' ? '华为云 MaaS 识别' : '智能语义识别' }}
               </span>
             </div>
             <button type="button" class="btn-ghost btn-xs" @click="resetWizard">更换文件</button>
@@ -87,7 +81,7 @@
 
           <!-- 自动补全提示 -->
           <div v-if="autoFillNotes.length" class="notes-box">
-            <div class="notes-title">AI 智能清洗与补全策略</div>
+            <div class="notes-title">自动识别与补全说明</div>
             <ul>
               <li v-for="(note, idx) in autoFillNotes" :key="idx">{{ note }}</li>
             </ul>
@@ -238,21 +232,21 @@
             >
               {{
                 importingMapped
-                  ? `正在分片入库 (${importProgress.currentChunk}/${importProgress.totalChunks})...`
-                  : '确认映射并一键清洗入库'
+                  ? `正在分批导入 (${importProgress.currentChunk}/${importProgress.totalChunks})...`
+                  : '确认并开始导入'
               }}
             </button>
           </div>
         </div>
 
-        <!-- Step 3：清洗质量报告 -->
+        <!-- Step 3：导入结果报告 -->
         <div v-else class="step-body">
           <div class="report-hero">
             <div class="report-hero-badge">✓</div>
             <div>
-              <div class="report-hero-title">异构账单清洗入库完成</div>
+              <div class="report-hero-title">账单导入完成</div>
               <div class="report-hero-sub">
-                文件 <strong>{{ importReport?.fileName }}</strong> 已隔离写入当前门店 · 耗时
+                文件 <strong>{{ importReport?.fileName }}</strong> 已写入当前门店 · 耗时
                 <strong class="num-tabular">{{ importReport?.elapsedMs }} ms</strong>
                 <span v-if="importReport?.alignedDateRange"> · 覆盖周期 {{ importReport.alignedDateRange }}</span>
               </div>
@@ -269,17 +263,17 @@
               <strong class="num-tabular text-green">{{ importReport?.importedRows ?? 0 }}</strong>
             </div>
             <div class="r-item">
-              <span>自动建档新 SKU</span>
+              <span>新增商品数</span>
               <strong class="num-tabular text-blue">{{ importReport?.newSkuCount ?? 0 }}</strong>
             </div>
             <div class="r-item">
-              <span>推导营收 / 估算成本</span>
+              <span>补全营收 / 成本</span>
               <strong class="num-tabular text-purple">
                 {{ importReport?.derivedRevenueRows ?? 0 }} / {{ importReport?.estimatedCostRows ?? 0 }}
               </strong>
             </div>
             <div class="r-item">
-              <span>过滤脏数据</span>
+              <span>跳过 / 去重</span>
               <strong class="num-tabular text-red">{{ importReport?.skippedRows ?? 0 }}</strong>
             </div>
           </div>
@@ -338,19 +332,19 @@
           <div class="feature-item">
             <span class="f-dot blue"></span>
             <div>
-              <strong>多来源账单直传：</strong>兼容美团、饿了么、客如云及自定义 Excel / CSV，自动识别 UTF-8 / GBK 编码。
+              <strong>不挑表格格式：</strong>美团、饿了么、客如云或自定义 Excel / CSV 都能直接上传，无需提前改表头。
             </div>
           </div>
           <div class="feature-item">
             <span class="f-dot purple"></span>
             <div>
-              <strong>10 万+ 无上限入库：</strong>大账单自动按 5,000 行分片流式写入，归并至同一批次并支持实时进度追踪。
+              <strong>大账单轻松导：</strong>支持 10 万行以上大表格自动分批写入，实时显示导入进度不卡顿。
             </div>
           </div>
           <div class="feature-item">
             <span class="f-dot green"></span>
             <div>
-              <strong>防重与随时回滚：</strong>按行指纹幂等去重；若发现误导，可在下方治理台一键精准撤销对应批次。
+              <strong>防重复可撤销：</strong>同一份账单重复上传自动跳过；导错随时在下方一键撤销对应批次。
             </div>
           </div>
         </div>
@@ -380,16 +374,16 @@
       </section>
     </div>
 
-    <!-- 下方：本店导入批次与数据治理（账单导入后悔药 + 一键还原空白店） -->
+    <!-- 下方：历史导入记录与批次撤销 -->
     <section class="surface-card governance-card">
       <div class="gov-header">
         <div class="gov-title-wrap">
           <div class="etl-title-group">
-            <span class="block-title">本店导入批次与数据治理</span>
-            <span class="pill-badge pill-green">可追溯 · 单批撤销</span>
+            <span class="block-title">历史导入记录</span>
+            <span class="pill-badge pill-green">单批可撤销</span>
           </div>
           <p class="gov-sub">
-            展示当前门店最近 20 次账单导入记录，支持对误导批次精准回滚，或一键清空全部业务数据恢复空白门店
+            展示当前门店最近 20 次导入记录，导错可随时撤销对应批次，或一键清空全部业务数据恢复空白门店
           </p>
         </div>
 
@@ -1248,7 +1242,7 @@ onMounted(() => {
   border: 1.5px dashed rgba(99, 102, 241, 0.35);
   border-radius: 16px;
   background: var(--bg-subtle);
-  padding: 36px 24px;
+  padding: 52px 24px;
   transition: border-color 0.2s ease, background-color 0.2s ease;
 }
 
@@ -1292,20 +1286,12 @@ onMounted(() => {
   line-height: 1.6;
 }
 
-.etl-highlights {
-  margin-top: 16px;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.hl-chip {
-  padding: 6px 11px;
-  border-radius: 999px;
-  background: rgba(255, 255, 255, 0.72);
-  border: 1px solid var(--border-hairline);
+.upload-foot-hint {
+  margin: 14px 0 0;
   font-size: 12px;
-  color: var(--ink-secondary);
+  color: var(--ink-muted);
+  text-align: center;
+  line-height: 1.6;
 }
 
 .file-summary-bar {
