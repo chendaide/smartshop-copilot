@@ -182,6 +182,33 @@
       <div ref="barChartRef" class="chart-box bar-chart-box"></div>
     </section>
 
+    <!-- AI 明日采购执行简报（单次华为云 MaaS 生成，所有数量仍由统计模型精确锁死） -->
+    <section v-if="aiBrief?.points?.length" class="surface-card brief-card">
+      <div class="block-header brief-header">
+        <div class="header-copy">
+          <div class="block-title">AI 明日采购执行简报</div>
+          <div class="block-subtitle">
+            基于上方统计模型算定的精准备货单提炼 3 条明日执行重点
+            <template v-if="aiBrief.enhancedSkuCount > 0">
+              · 已为变动最大的 {{ aiBrief.enhancedSkuCount }} 款重点商品生成定制采购备注
+            </template>
+          </div>
+        </div>
+        <span
+          class="pill-badge"
+          :class="aiBrief.engineMode === 'REAL_MAAS' ? 'pill-green' : 'pill-lavender'"
+        >
+          {{ aiBrief.engineMode === 'REAL_MAAS' ? '华为云 MaaS 生成' : '智能统计简报' }}
+        </span>
+      </div>
+      <div class="brief-list">
+        <div v-for="(pt, idx) in aiBrief.points" :key="idx" class="brief-item">
+          <span class="brief-tag">{{ pt.tag || `要点 ${idx + 1}` }}</span>
+          <span class="brief-text">{{ pt.text }}</span>
+        </div>
+      </div>
+    </section>
+
     <!-- 明细采购清单 -->
     <section class="surface-card">
       <div class="block-header table-header">
@@ -201,7 +228,7 @@
           />
         </div>
       </div>
-      <el-table :data="filteredItems" style="width: 100%">
+      <el-table :data="pagedItems" style="width: 100%">
         <el-table-column prop="skuCode" label="SKU 编码" width="110" />
         <el-table-column prop="productName" label="商品名称" min-width="150">
           <template #default="{ row }">
@@ -232,14 +259,32 @@
             <span class="num-tabular">¥ {{ row.estimatedCost }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="reason" label="推荐原因" min-width="240" />
+        <el-table-column label="推荐原因" min-width="250">
+          <template #default="{ row }">
+            <div class="reason-cell">
+              <span v-if="row.aiEnhanced" class="ai-mini-badge" title="华为云 MaaS 结合品类与趋势定制">AI</span>
+              <span>{{ row.reason }}</span>
+            </div>
+          </template>
+        </el-table-column>
       </el-table>
+      <div v-if="filteredItems.length > 10" class="table-pagination">
+        <el-pagination
+          v-model:current-page="tablePage"
+          v-model:page-size="tablePageSize"
+          :page-sizes="[10, 20, 50]"
+          :total="filteredItems.length"
+          size="small"
+          background
+          layout="sizes, prev, pager, next"
+        />
+      </div>
     </section>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import * as echarts from 'echarts'
 import { ElMessage } from 'element-plus'
 import { api } from '../api'
@@ -258,9 +303,12 @@ const weatherOptions = [
 
 const loading = ref(false)
 const summary = ref<any>(null)
+const aiBrief = ref<any>(null)
 const backtest = ref<any>(null)
 const items = ref<any[]>([])
 const tableKeyword = ref('')
+const tablePage = ref(1)
+const tablePageSize = ref(10)
 const barChartMode = ref<'topQty' | 'topSaved' | 'all'>('topQty')
 const barChartRef = ref<HTMLElement | null>(null)
 const backtestChartRef = ref<HTMLElement | null>(null)
@@ -309,7 +357,7 @@ const accuracyTooltip = computed(() => {
   return `拿过去 ${days} 个营业日逐日盲测：单品日均预测偏差（MAE）越小表示每款菜每天猜得越准；总误差率（WMAPE）为累计偏差占总销量比例，当菜品拆得很细、单品每天只卖 1~2 份时百分比天然偏高，建议结合单品偏差份数一起看。`
 })
 
-// 明细采购表快速搜索过滤
+// 明细采购表快速搜索过滤与分页（默认每页 10 条，避免 80+ 菜品拉得过长）
 const filteredItems = computed(() => {
   const kw = tableKeyword.value.trim().toLowerCase()
   if (!kw) return items.value
@@ -319,6 +367,15 @@ const filteredItems = computed(() => {
       String(i.skuCode || '').toLowerCase().includes(kw) ||
       String(i.category || '').toLowerCase().includes(kw)
   )
+})
+
+const pagedItems = computed(() => {
+  const start = (tablePage.value - 1) * tablePageSize.value
+  return filteredItems.value.slice(start, start + tablePageSize.value)
+})
+
+watch([tableKeyword, tablePageSize], () => {
+  tablePage.value = 1
 })
 
 // 同名不同规格商品自动识别（例如披萨大/中/小号），避免图表 X 轴和提示框出现重名混淆
@@ -567,10 +624,13 @@ const generatePlan = async () => {
       isHoliday: isHoliday.value
     })
     summary.value = data.summary
+    aiBrief.value = data.aiBrief || null
     backtest.value = data.backtest || null
     items.value = data.items || []
+    tablePage.value = 1
     await nextTick()
     renderCharts()
+    window.dispatchEvent(new CustomEvent('smartshop:refresh-status'))
     ElMessage.success('明日备货建议已生成，并同步完成近 7 天预测准度检验')
   } catch (err: any) {
     ElMessage.error(err.message)
@@ -916,5 +976,74 @@ onBeforeUnmount(() => {
 .ai-qty {
   color: var(--brand-blue);
   font-size: 14px;
+}
+
+.brief-card {
+  background: linear-gradient(135deg, rgba(239, 246, 255, 0.78), rgba(245, 243, 255, 0.72));
+}
+
+.brief-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+
+.brief-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+  margin-top: 6px;
+}
+
+.brief-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 13px;
+  color: var(--ink-primary);
+  line-height: 1.65;
+}
+
+.brief-tag {
+  flex-shrink: 0;
+  margin-top: 2px;
+  padding: 1px 9px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.12);
+  color: var(--brand-blue);
+  font-size: 11.5px;
+  font-weight: 700;
+}
+
+.brief-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.reason-cell {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  line-height: 1.55;
+}
+
+.ai-mini-badge {
+  flex-shrink: 0;
+  margin-top: 2px;
+  padding: 0 6px;
+  border-radius: 6px;
+  background: linear-gradient(135deg, #2563eb, #7c3aed);
+  color: #ffffff;
+  font-size: 10px;
+  font-weight: 700;
+  line-height: 1.6;
+}
+
+.table-pagination {
+  margin-top: 14px;
+  display: flex;
+  justify-content: flex-end;
 }
 </style>

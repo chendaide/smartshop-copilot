@@ -132,6 +132,10 @@ class CoreUpgradeVerificationTest {
         BigDecimal simSaving = (BigDecimal) bt.get("simDailySavingYuan");
         assertTrue(simSaving.compareTo(new BigDecimal("36.50")) < 0,
                 "单品小销量场景不应出现硬编码 36.50 元保底，实际=" + simSaving);
+
+        // 4. 验证精简后的推荐原因不再每行重复“含零销日/天气样本单一”废话
+        assertFalse(weekdayForecast.reason().contains("含零销日"));
+        assertFalse(weekdayForecast.reason().contains("历史天气样本单一"));
     }
 
     @Test

@@ -1,15 +1,22 @@
 package com.smartshop.service;
 
 import com.baomidou.mybatisplus.core.conditions.query.LambdaQueryWrapper;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.smartshop.ai.MaasClient;
 import com.smartshop.auth.UserContext;
 import com.smartshop.entity.RestockPlan;
+import com.smartshop.entity.StoreInfo;
 import com.smartshop.entity.StoreProduct;
 import com.smartshop.mapper.RestockPlanMapper;
 import com.smartshop.mapper.SalesOrderMapper;
+import com.smartshop.mapper.StoreInfoMapper;
 import com.smartshop.mapper.StoreProductMapper;
-import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -22,21 +29,24 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * 模块 3：多因子智能备货建议与多起点滚动回测服务（多门店隔离版）。
+ * 模块 3：多因子智能备货建议与多起点滚动回测服务（多门店隔离 + 单次 MaaS 采购简报增强版）。
  *
  * <p>核心统计口径：
  * 1. 零销量营业日口径：窗口内凡是门店产生过任意订单的日期均计入营业日分母，某 SKU 当日未售出按 0 份计入日均；
  * 2. 周末/工作日周期系数：按历史营业日总销量 / 营业天数计算真实加权日均比值（含收缩平滑），杜绝按天气分组日均误相加；
  * 3. 天气样本质量校验：仅当历史数据存在多天气样本且样本量充足时启用数据驱动天气系数，否则透明回退至保守先验并提示；
  * 4. 多起点滚动回测：在历史营业日上滚动选取多个预测起点，仅用起点之前数据预测当日销量，输出真实 MAE/WMAPE 及
- *    基于历史成交销量的模拟过量/缺口对比，绝不使用人造下限保底。</p>
+ *    基于历史成交销量的模拟过量/缺口对比，绝不使用人造下限保底；
+ * 5. 华为云 MaaS 混合增强：全部备货份数与成本 100% 由统计模型精确算出后，单次轻量调用大模型生成「明日采购执行简报」
+ *    及重点变动 Top 10 商品的品类化采购建议，彻底告别千篇一律的公式模板话。</p>
  */
+@Slf4j
 @Service
-@RequiredArgsConstructor
 public class RestockService {
 
     /** 滚动回测最少需要的历史训练营业天数。 */
@@ -47,10 +57,37 @@ public class RestockService {
     private static final int MIN_TARGET_WEATHER_DAYS = 2;
     /** 启用历史天气弹性系数所需的非目标天气最少营业天数。 */
     private static final int MIN_OTHER_WEATHER_DAYS = 3;
+    /** 单次 MaaS 请求重点增强的变动 SKU 数量上限。 */
+    private static final int MAX_AI_ENHANCED_SKUS = 10;
+    private static final ObjectMapper JSON_MAPPER = new ObjectMapper();
 
     private final StoreProductMapper storeProductMapper;
     private final SalesOrderMapper salesOrderMapper;
     private final RestockPlanMapper restockPlanMapper;
+    private final StoreInfoMapper storeInfoMapper;
+    private final MaasClient maasClient;
+
+    @Autowired
+    public RestockService(
+            StoreProductMapper storeProductMapper,
+            SalesOrderMapper salesOrderMapper,
+            RestockPlanMapper restockPlanMapper,
+            StoreInfoMapper storeInfoMapper,
+            MaasClient maasClient) {
+        this.storeProductMapper = storeProductMapper;
+        this.salesOrderMapper = salesOrderMapper;
+        this.restockPlanMapper = restockPlanMapper;
+        this.storeInfoMapper = storeInfoMapper;
+        this.maasClient = maasClient;
+    }
+
+    /** 兼容既有单元测试的三参构造器。 */
+    public RestockService(
+            StoreProductMapper storeProductMapper,
+            SalesOrderMapper salesOrderMapper,
+            RestockPlanMapper restockPlanMapper) {
+        this(storeProductMapper, salesOrderMapper, restockPlanMapper, null, null);
+    }
 
     /**
      * 为当前门店生成指定日期的智能备货清单，持久化到 restock_plan 表，并附带真实多起点滚动回测结果。
@@ -97,18 +134,6 @@ public class RestockService {
         for (StoreProduct product : products) {
             SkuForecast forecast = forecastSku(product, businessDays, dailySkuSales, weather, holidayFlag, weatherProfile);
 
-            RestockPlan plan = new RestockPlan();
-            plan.setStoreId(storeId);
-            plan.setPlanDate(targetDate);
-            plan.setWeatherFactor(weather);
-            plan.setIsHoliday(holidayFlag ? 1 : 0);
-            plan.setSkuCode(product.getSkuCode());
-            plan.setProductName(product.getProductName());
-            plan.setBaselineQty(forecast.baselineQty);
-            plan.setRecommendedQty(forecast.recommendedQty);
-            plan.setReason(forecast.reason);
-            restockPlanMapper.insert(plan);
-
             BigDecimal unitCost = product.getUnitCost() == null ? BigDecimal.ZERO : product.getUnitCost();
             BigDecimal estCost = unitCost.multiply(BigDecimal.valueOf(forecast.recommendedQty)).setScale(2, RoundingMode.HALF_UP);
             BigDecimal baseCost = unitCost.multiply(BigDecimal.valueOf(forecast.baselineQty)).setScale(2, RoundingMode.HALF_UP);
@@ -119,7 +144,6 @@ public class RestockService {
             totalBaselineCost = totalBaselineCost.add(baseCost);
 
             Map<String, Object> item = new LinkedHashMap<>();
-            item.put("id", plan.getId());
             item.put("skuCode", product.getSkuCode());
             item.put("productName", product.getProductName());
             item.put("category", product.getCategory());
@@ -133,7 +157,29 @@ public class RestockService {
             item.put("diffQty", forecast.recommendedQty - forecast.baselineQty);
             item.put("estimatedCost", estCost);
             item.put("reason", forecast.reason);
+            item.put("aiEnhanced", false);
             items.add(item);
+        }
+
+        // 单次轻量调用华为云 MaaS 生成「明日采购执行简报」+ 重点变动 Top 10 商品定制建议（不改动任何预测份数与成本）
+        Map<String, Object> aiBrief = enrichWithMaasBriefAndReasons(
+                storeId, targetDate, weather, holidayFlag,
+                totalBaseline, totalRecommended, totalBaselineCost, totalEstimatedCost, items);
+
+        // 统一持久化至 restock_plan 表（包含大模型润色后的重点 SKU 原因）
+        for (Map<String, Object> item : items) {
+            RestockPlan plan = new RestockPlan();
+            plan.setStoreId(storeId);
+            plan.setPlanDate(targetDate);
+            plan.setWeatherFactor(weather);
+            plan.setIsHoliday(holidayFlag ? 1 : 0);
+            plan.setSkuCode(String.valueOf(item.get("skuCode")));
+            plan.setProductName(String.valueOf(item.get("productName")));
+            plan.setBaselineQty(((Number) item.get("baselineQty")).intValue());
+            plan.setRecommendedQty(((Number) item.get("recommendedQty")).intValue());
+            plan.setReason(String.valueOf(item.get("reason")));
+            restockPlanMapper.insert(plan);
+            item.put("id", plan.getId());
         }
 
         // 执行严格无数据泄漏的多起点滚动回测（与真实成交销量对照）
@@ -166,6 +212,7 @@ public class RestockService {
 
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("summary", summary);
+        result.put("aiBrief", aiBrief);
         result.put("backtest", backtest);
         result.put("items", items);
         return result;
@@ -455,21 +502,232 @@ public class RestockService {
         double shelfBuffer = shelfDays <= 1 ? 1.04 : (shelfDays <= 3 ? 1.08 : 1.12);
         int recommendedQty = predictedDemand <= 0.15 ? 0 : Math.max(1, (int) Math.round(predictedDemand * shelfBuffer));
 
+        // 4. 生成精炼、去重的单品推荐原因（不再每行重复全店共性的“含零销日/天气样本单一”废话）
+        String dayTypeLabel = targetIsHoliday ? "周末" : "工作日";
+        int diffQty = recommendedQty - baselineQty;
         StringBuilder reason = new StringBuilder();
-        reason.append(String.format("近7营业日均销 %.1f 份 / 窗口日均 %.1f 份（含零销日）；", avg7, avgAll));
-        reason.append(String.format("%s周期系数 ×%.2f；", targetIsHoliday ? "周末/节假日" : "工作日", cycleFactor));
-        reason.append(weatherSourceDesc).append("；");
         if (totalQtyAll == 0L) {
-            reason.append("窗口内无动销记录，建议暂不备货（0 份）。");
-        } else if (avg7 < avgAll * 0.55) {
-            reason.append("近 7 日动销显著回落，已按趋势加权主动压减备货防报损。");
-        } else if (recommendedQty > baselineQty) {
-            reason.append("目标日需求高于日常均值，已适度增配避免高峰断货。");
+            reason.append("近 30 天无动销，建议暂不备货（0 份）。");
+        } else if (diffQty > 0) {
+            reason.append(String.format("近 7 日均销 %.1f 份，%s需求看涨（×%.2f），增备 %d 份防高峰断货。",
+                    avg7, dayTypeLabel, cycleFactor, diffQty));
+        } else if (avg7 < avgAll * 0.60 && diffQty < 0) {
+            reason.append(String.format("近 7 日销量回落至 %.1f 份/天（月均 %.1f 份），减备 %d 份防积压。",
+                    avg7, avgAll, Math.abs(diffQty)));
+        } else if (diffQty < 0) {
+            reason.append(String.format("近 7 日均销 %.1f 份，按保质期 %d 天精简 %d 份减少余料。",
+                    avg7, shelfDays, Math.abs(diffQty)));
+        } else if (shelfDays <= 2) {
+            reason.append(String.format("短保鲜品（保质期 %d 天），近 7 日均销 %.1f 份，维持 %d 份严控报损。",
+                    shelfDays, avg7, recommendedQty));
+        } else if (shelfDays >= 14) {
+            reason.append(String.format("耐储商品（保质期 %d 天），近 7 日均销 %.1f 份，稳健备货 %d 份。",
+                    shelfDays, avg7, recommendedQty));
         } else {
-            reason.append("结合保质期（").append(shelfDays).append("天）平衡周转与报损风险。");
+            reason.append(String.format("近 7 日均销 %.1f 份，结合%s系数 ×%.2f 维持 %d 份备货。",
+                    avg7, dayTypeLabel, cycleFactor, recommendedQty));
+        }
+        // 仅当天气系数对销量确有明显影响（非 1.00 占位）时，简短补充天气影响
+        if (totalQtyAll > 0L && Math.abs(weatherCoeff - 1.0) >= 0.04) {
+            reason.append(String.format("受「%s」天气影响 ×%.2f。", targetWeather, weatherCoeff));
         }
 
         return new SkuForecast(avg7, avgAll, baselineDemand, predictedDemand, baselineQty, recommendedQty, reason.toString());
+    }
+
+    /**
+     * 单次轻量调用华为云 MaaS，生成「AI 明日采购执行简报」+ 重点变动 Top 10 商品的品类化定制采购建议。
+     * 所有备货份数与成本 100% 由统计模型确定，大模型只负责提炼重点与润色品类建议，绝不改数字。
+     */
+    private Map<String, Object> enrichWithMaasBriefAndReasons(
+            Long storeId,
+            LocalDate targetDate,
+            String weather,
+            boolean isHoliday,
+            int totalBaseline,
+            int totalRecommended,
+            BigDecimal totalBaselineCost,
+            BigDecimal totalEstimatedCost,
+            List<Map<String, Object>> items) {
+
+        List<Map<String, Object>> localHighlights = buildLocalBriefPoints(
+                weather, isHoliday, totalBaseline, totalRecommended, totalBaselineCost, totalEstimatedCost, items);
+
+        Map<String, Object> briefResult = new LinkedHashMap<>();
+        briefResult.put("engineMode", "LOCAL_RULE");
+        briefResult.put("enhancedSkuCount", 0);
+        briefResult.put("points", localHighlights);
+
+        if (maasClient == null || !maasClient.isRealMode() || items.isEmpty()) {
+            return briefResult;
+        }
+
+        // 筛选最值得店长关注的 Top 10 重点单品（按变动幅度降序，其次按建议备货量降序）
+        List<Map<String, Object>> focusItems = items.stream()
+                .filter(i -> ((Number) i.get("recommendedQty")).intValue() > 0
+                        || ((Number) i.get("baselineQty")).intValue() > 0)
+                .sorted(Comparator
+                        .comparingInt((Map<String, Object> i) -> Math.abs(((Number) i.get("diffQty")).intValue())).reversed()
+                        .thenComparing(Comparator.comparingInt((Map<String, Object> i) -> ((Number) i.get("recommendedQty")).intValue()).reversed()))
+                .limit(MAX_AI_ENHANCED_SKUS)
+                .toList();
+
+        if (focusItems.isEmpty()) {
+            return briefResult;
+        }
+
+        String storeName = "当前门店";
+        String industryType = "餐饮零售";
+        if (storeInfoMapper != null) {
+            StoreInfo info = storeInfoMapper.selectById(storeId);
+            if (info != null) {
+                if (StringUtils.hasText(info.getStoreName())) {
+                    storeName = info.getStoreName();
+                }
+                if (StringUtils.hasText(info.getIndustryType())) {
+                    industryType = info.getIndustryType();
+                }
+            }
+        }
+
+        try {
+            StringBuilder prompt = new StringBuilder();
+            prompt.append(String.format("门店：%s（业态：%s），目标备货日：%s（%s，天气：%s）。\n",
+                    storeName, industryType, targetDate, isHoliday ? "周末/节假日" : "常规工作日", weather));
+            prompt.append(String.format("统计模型已算定全店总量：建议备货 %d 份（老经验 %d 份），预计进货成本 ¥%.2f（老经验 ¥%.2f）。\n",
+                    totalRecommended, totalBaseline, totalEstimatedCost.doubleValue(), totalBaselineCost.doubleValue()));
+            prompt.append("以下是明天最关键的 Top ").append(focusItems.size()).append(" 款重点商品明细（严禁擅自改动建议份数）：\n");
+
+            Map<String, Map<String, Object>> focusBySku = new LinkedHashMap<>();
+            for (Map<String, Object> it : focusItems) {
+                String sku = String.valueOf(it.get("skuCode"));
+                focusBySku.put(sku.toUpperCase(Locale.ROOT), it);
+                prompt.append(String.format("- %s | %s | 品类:%s | 保质期:%s天 | 近7日均销:%s | 老经验:%s份 | AI建议:%s份(调整%+d) | 成本:¥%s\n",
+                        sku, it.get("productName"), it.get("category"), it.get("shelfLifeDays"),
+                        it.get("avg7Qty"), it.get("baselineQty"), it.get("recommendedQty"),
+                        ((Number) it.get("diffQty")).intValue(), it.get("estimatedCost")));
+            }
+            prompt.append("请用老板一眼看懂的大白话，仅返回紧凑 JSON（禁止 Markdown 代码块与额外说明）：\n");
+            prompt.append("{\"brief\":[\"明日采购重点1（45字内，点名具体爆款与份数）\",\"明日控损防浪费重点2（45字内）\",\"结合明日天气与客流日类型的备料提醒3（45字内）\"],"
+                    + "\"skuNotes\":{\"SKU编码\":\"结合该商品真实属性、保质期与销量趋势的1句差异化采购建议（26字内，不要千篇一律）\"}}");
+
+            MaasClient.CallResult call = maasClient.chatWithMeta(
+                    "你是精通餐饮与实体门店供应链备货的资深店长顾问，擅长用简洁、有区分度的接地气中文给出可落地的次日采购简报。必须严格遵守统计模型给出的份数并返回标准 JSON。",
+                    prompt.toString(),
+                    0.35
+            );
+            if (!call.isSuccess() || !StringUtils.hasText(call.getContent())) {
+                return briefResult;
+            }
+            String jsonText = extractFirstJsonObject(call.getContent());
+            if (!StringUtils.hasText(jsonText)) {
+                return briefResult;
+            }
+            JsonNode root = JSON_MAPPER.readTree(jsonText);
+
+            List<Map<String, Object>> aiPoints = new ArrayList<>();
+            JsonNode briefArr = root.path("brief");
+            if (briefArr.isArray()) {
+                String[] defaultTags = {"备货重点", "控损提醒", "备料建议"};
+                int idx = 0;
+                for (JsonNode n : briefArr) {
+                    String txt = n.asText("").trim();
+                    if (StringUtils.hasText(txt) && aiPoints.size() < 3) {
+                        Map<String, Object> pt = new LinkedHashMap<>();
+                        pt.put("tag", defaultTags[Math.min(idx, defaultTags.length - 1)]);
+                        pt.put("text", txt);
+                        aiPoints.add(pt);
+                        idx++;
+                    }
+                }
+            }
+
+            int enhancedCount = 0;
+            JsonNode notesObj = root.path("skuNotes");
+            if (notesObj.isObject()) {
+                var fieldIter = notesObj.fields();
+                while (fieldIter.hasNext()) {
+                    var entry = fieldIter.next();
+                    String skuKey = entry.getKey() == null ? "" : entry.getKey().trim().toUpperCase(Locale.ROOT);
+                    String noteText = entry.getValue() == null ? "" : entry.getValue().asText("").trim();
+                    Map<String, Object> targetItem = focusBySku.get(skuKey);
+                    if (targetItem != null && StringUtils.hasText(noteText)) {
+                        targetItem.put("reason", noteText);
+                        targetItem.put("aiEnhanced", true);
+                        enhancedCount++;
+                    }
+                }
+            }
+
+            if (!aiPoints.isEmpty()) {
+                briefResult.put("points", aiPoints);
+                briefResult.put("engineMode", "REAL_MAAS");
+                briefResult.put("enhancedSkuCount", enhancedCount);
+            } else if (enhancedCount > 0) {
+                briefResult.put("engineMode", "REAL_MAAS");
+                briefResult.put("enhancedSkuCount", enhancedCount);
+            }
+            return briefResult;
+        } catch (Exception ex) {
+            log.warn("智能备货 MaaS 采购简报生成异常，已回退本地简报: {}", ex.getMessage());
+            return briefResult;
+        }
+    }
+
+    private List<Map<String, Object>> buildLocalBriefPoints(
+            String weather,
+            boolean isHoliday,
+            int totalBaseline,
+            int totalRecommended,
+            BigDecimal totalBaselineCost,
+            BigDecimal totalEstimatedCost,
+            List<Map<String, Object>> items) {
+
+        List<Map<String, Object>> points = new ArrayList<>();
+        // 1. 主力进货重点
+        List<Map<String, Object>> topDemand = items.stream()
+                .filter(i -> ((Number) i.get("recommendedQty")).intValue() > 0)
+                .sorted(Comparator.comparingInt((Map<String, Object> i) -> ((Number) i.get("recommendedQty")).intValue()).reversed())
+                .limit(2)
+                .toList();
+        String topNames = topDemand.isEmpty()
+                ? "暂未检测到有效动销商品"
+                : String.join("、", topDemand.stream()
+                .map(i -> i.get("productName") + "（" + i.get("recommendedQty") + "份）")
+                .toList());
+        points.add(Map.of("tag", "备货重点",
+                "text", "明日全店建议备货 " + totalRecommended + " 份，主力单品优先保障：" + topNames + "。"));
+
+        // 2. 控损省钱重点
+        int diffQty = totalRecommended - totalBaseline;
+        BigDecimal costDiff = totalBaselineCost.subtract(totalEstimatedCost).setScale(2, RoundingMode.HALF_UP);
+        if (diffQty < 0 && costDiff.compareTo(BigDecimal.ZERO) > 0) {
+            points.add(Map.of("tag", "控损提醒",
+                    "text", "相比老经验减少 " + Math.abs(diffQty) + " 份冗余备货，预计少压货 ¥" + costDiff + "，重点盯紧近 7 日销量回落单品。"));
+        } else if (diffQty > 0) {
+            points.add(Map.of("tag", "防断货",
+                    "text", "明日需求高于日常均值，已较老经验增备 " + diffQty + " 份，建议提前确认核心原料库存。"));
+        } else {
+            points.add(Map.of("tag", "周转平衡",
+                    "text", "明日备货总量与日常经验基本持平，短保鲜品建议分早午两批备料降低损耗。"));
+        }
+
+        // 3. 天气与客流提醒
+        points.add(Map.of("tag", "备料建议",
+                "text", "明日为" + (isHoliday ? "周末/节假日" : "常规工作日") + "（天气：" + weather + "），高峰时段前 1 小时建议完成主力品半成品预备。"));
+        return points;
+    }
+
+    private String extractFirstJsonObject(String raw) {
+        if (!StringUtils.hasText(raw)) {
+            return null;
+        }
+        int start = raw.indexOf('{');
+        int end = raw.lastIndexOf('}');
+        if (start >= 0 && end > start) {
+            return raw.substring(start, end + 1);
+        }
+        return null;
     }
 
     /**
