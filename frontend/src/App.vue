@@ -300,7 +300,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { ElMessage } from 'element-plus'
 import { api } from './api'
@@ -586,9 +586,18 @@ watch(
   }
 )
 
+const handleExternalStatusRefresh = () => {
+  refreshStatus(false)
+}
+
 onMounted(() => {
   syncUserAndStores()
   refreshStatus(false)
+  window.addEventListener('smartshop:refresh-status', handleExternalStatusRefresh)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('smartshop:refresh-status', handleExternalStatusRefresh)
 })
 </script>
 

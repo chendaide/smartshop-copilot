@@ -100,10 +100,12 @@
             </div>
           </div>
 
-          <!-- 商家优先视角：先展示通俗 AI 归因分析结论 -->
-          <div class="insight-panel" :class="{ 'is-blocked': !rec.sqlSafePassed }">
-            {{ rec.aiAnswer }}
-          </div>
+          <!-- 商家优先视角：先展示通俗 AI 归因分析结论（安全格式化粗体与段落） -->
+          <div
+            class="insight-panel"
+            :class="{ 'is-blocked': !rec.sqlSafePassed }"
+            v-html="formatInsightHtml(rec.aiAnswer)"
+          ></div>
 
           <!-- 自动生成的 ECharts 图表（使用唯一 _uid 绑定 DOM，避免 unshift 导致历史卡片图表空白） -->
           <div
@@ -199,18 +201,57 @@ const loadMetrics = async () => {
   }
 }
 
+// 安全格式化大模型解读结论：先 HTML 转义防 XSS，再把 **加粗** 转为 <strong> 并在段落标题前自然换行
+const formatInsightHtml = (raw: unknown): string => {
+  const text = String(raw || '').trim()
+  if (!text) return ''
+  const escaped = text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;')
+  return escaped
+    .replace(/\*\*(.+?)\*\*/g, '<strong>$1</strong>')
+    .replace(/(?<=[。；！？])\s*(<strong>(?:业务归因|归因分析|经营建议|优化建议|行动建议|建议|结论)[：:]?<\/strong>)/g, '<br/>$1')
+    .replace(/\r?\n/g, '<br/>')
+}
+
+// 优先选取可读名称列作为图表 X 轴（如商品名称、渠道、品类、日期），避免直接拿 SKU 编码画横轴
+const pickLabelColumn = (rec: any): string => {
+  const cols: string[] = rec?.columns || []
+  if (!cols.length) return ''
+  const nameCol = cols.find(
+    (c: string) =>
+      /(名称|商品名|菜名|菜品|渠道|品类|分类|日期|时段|类型|天气|name|product|channel|category|date|hour)/i.test(c) &&
+      !/(编码|编号|sku_code|code|\bid\b)/i.test(c)
+  )
+  if (nameCol) return nameCol
+  const firstRow = rec?.rows?.[0]
+  if (firstRow) {
+    const nonNumeric = cols.find((c: string) => {
+      const val = firstRow[c]
+      return val !== null && val !== '' && Number.isNaN(Number(val)) && !/(编码|编号|sku_code|code)/i.test(c)
+    })
+    if (nonNumeric) return nonNumeric
+  }
+  return cols[0]
+}
+
 const pickMetricColumn = (rec: any): string => {
   const cols: string[] = rec?.columns || []
   const firstRow = rec?.rows?.[0]
   if (!firstRow || cols.length < 2) return ''
-  const numericCols = cols.slice(1).filter((c: string) => {
+  const xCol = pickLabelColumn(rec)
+  const numericCols = cols.filter((c: string) => {
+    if (c === xCol) return false
     const val = firstRow[c]
     return val !== null && val !== '' && !Number.isNaN(Number(val))
   })
   if (!numericCols.length) return ''
   // 优先选择核心经营指标作为可视化 Y 轴，避免误选“天数”等辅助列
   const preferred = numericCols.find((c: string) =>
-    /(营收|营业额|毛利|客单价|销量|订单数|revenue|profit|margin|qty|quantity)/i.test(c)
+    /(营收|营业额|销售额|毛利|客单价|销量|订单数|revenue|profit|margin|qty|quantity)/i.test(c)
   )
   return preferred || numericCols[0]
 }
@@ -233,7 +274,7 @@ const renderChartForRecord = (rec: any) => {
     existing.dispose()
   }
   const chart = echarts.init(el)
-  const xCol = rec.columns[0]
+  const xCol = pickLabelColumn(rec)
 
   if (rec.chartType === 'pie') {
     chart.setOption({
@@ -249,15 +290,23 @@ const renderChartForRecord = (rec: any) => {
       ]
     })
   } else {
+    const rawLabels = rec.rows.map((r: any) => String(r[xCol] ?? ''))
+    const hasLongLabel = rawLabels.some((s: string) => s.length > 7)
     chart.setOption({
       tooltip: { trigger: 'axis', backgroundColor: '#0B0D12', borderWidth: 0, textStyle: { color: '#fff' } },
-      grid: { left: 56, right: 20, top: 28, bottom: 34 },
+      grid: { left: 56, right: 20, top: 28, bottom: hasLongLabel || rec.rows.length > 5 ? 54 : 36 },
       xAxis: {
         type: 'category',
         axisLine: { show: false },
         axisTick: { show: false },
-        axisLabel: { color: '#64748B', fontSize: 11, interval: 0, rotate: rec.rows.length > 5 ? 18 : 0 },
-        data: rec.rows.map((r: any) => String(r[xCol]))
+        axisLabel: {
+          color: '#64748B',
+          fontSize: 11,
+          interval: 0,
+          rotate: hasLongLabel || rec.rows.length > 5 ? 18 : 0,
+          formatter: (val: string) => (val.length > 10 ? val.slice(0, 9) + '…' : val)
+        },
+        data: rawLabels
       },
       yAxis: {
         type: 'value',
@@ -304,6 +353,8 @@ const sendQuestion = async (q: string) => {
     await nextTick()
     renderChartForRecord(data)
     loadMetrics()
+    // 真实调用大模型后立即通知侧边栏刷新云底座状态（自动从 MaaS待调 点亮为 MaaS 绿灯）
+    window.dispatchEvent(new CustomEvent('smartshop:refresh-status'))
   } catch (err: any) {
     ElMessage.error(err.message)
   } finally {

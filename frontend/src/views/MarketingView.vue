@@ -639,6 +639,8 @@ const handleGenerate = async () => {
     }
     historyList.value = await api.getMarketingList()
     historyPage.value = 1
+    // 真实调用大模型后立即通知侧边栏刷新云底座状态
+    window.dispatchEvent(new CustomEvent('smartshop:refresh-status'))
   } catch (err: any) {
     ElMessage.error(err.message)
   } finally {
