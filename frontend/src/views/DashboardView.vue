@@ -612,7 +612,8 @@ const heatmapMatrix = computed(() => {
     })
     return {
       fullLabel: ch,
-      label: ch.length > 4 ? ch.slice(0, 4) : ch,
+      // 不再硬截断 4 字符，改由 CSS 自适应列宽与省略号优雅展示完整渠道/门店名
+      label: ch,
       cells
     }
   })
@@ -1349,10 +1350,10 @@ onBeforeUnmount(() => {
   white-space: nowrap;
 }
 
-/* 三联核心可视化区 */
+/* 三联核心可视化区（为右侧客流热力图预留更舒展的列宽） */
 .hero-trio {
   display: grid;
-  grid-template-columns: 1fr 1.08fr 1.15fr;
+  grid-template-columns: 1fr 1.05fr 1.28fr;
   gap: 18px;
 }
 
@@ -1557,7 +1558,7 @@ onBeforeUnmount(() => {
 .heatmap-grid {
   width: 100%;
   display: grid;
-  grid-template-columns: 46px repeat(6, minmax(0, 1fr));
+  grid-template-columns: minmax(64px, 108px) repeat(6, minmax(0, 1fr));
   gap: 6px 5px;
   align-items: center;
 }
@@ -1754,6 +1755,21 @@ onBeforeUnmount(() => {
 .matrix-chart {
   height: 270px;
   width: 100%;
+}
+
+/* 宽屏（>= 1600px）适度增加图表纵向高度，避免卡片变宽后视觉显扁 */
+@media (min-width: 1600px) {
+  .trio-chart {
+    height: 184px;
+  }
+
+  .trio-chart.tall {
+    height: 236px;
+  }
+
+  .matrix-chart {
+    height: 300px;
+  }
 }
 
 /* 底部双栏 */

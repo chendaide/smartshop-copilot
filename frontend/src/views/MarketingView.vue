@@ -9,7 +9,7 @@
       </div>
     </div>
 
-    <div class="marketing-grid">
+    <div class="marketing-grid" :class="{ 'is-empty': !currentResult }">
       <!-- 左侧：参数配置面板 -->
       <section class="surface-card config-card">
         <div class="block-header">
@@ -262,13 +262,91 @@
         </template>
 
         <div v-else class="empty-preview">
-          <div class="empty-icon" aria-hidden="true">
-            <svg width="30" height="30" viewBox="0 0 24 24" fill="none" stroke="#8B5CF6" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-              <path d="M12 2L15 8.5L22 9.5L17 14.5L18.2 21.5L12 18.2L5.8 21.5L7 14.5L2 9.5L9 8.5L12 2Z" />
-            </svg>
+          <!-- 实时联动左侧当前选中商品的基础毛利摸底卡 -->
+          <div v-if="selectedProductSummary" class="precheck-panel">
+            <div class="precheck-head">
+              <div class="precheck-name-wrap">
+                <span class="precheck-kicker">当前待测算商品</span>
+                <strong class="precheck-name">{{ selectedProductSummary.productName }}</strong>
+                <span class="precheck-sku num-tabular">{{ selectedProductSummary.skuCode }}</span>
+              </div>
+              <span
+                class="pill-badge num-tabular"
+                :class="selectedProductSummary.belowRedline ? 'pill-red' : 'pill-green'"
+              >
+                {{
+                  selectedProductSummary.belowRedline
+                    ? `低于 ${storeMarginThreshold}% 红线 · 自动锁价搭售`
+                    : `高于红线 · 可直降或组合促销`
+                }}
+              </span>
+            </div>
+
+            <div class="precheck-metrics num-tabular">
+              <div class="precheck-tile">
+                <span>当前标价</span>
+                <strong>¥ {{ selectedProductSummary.unitPrice.toFixed(2) }}</strong>
+              </div>
+              <div class="precheck-tile">
+                <span>单位成本</span>
+                <strong>¥ {{ selectedProductSummary.unitCost.toFixed(2) }}</strong>
+              </div>
+              <div class="precheck-tile">
+                <span>当前毛利率</span>
+                <strong :class="{ 'text-red': selectedProductSummary.belowRedline }">
+                  {{ selectedProductSummary.marginPct.toFixed(1) }}%
+                </strong>
+              </div>
+              <div class="precheck-tile">
+                <span>投放目标 / 渠道</span>
+                <strong>{{ form.campaignGoal }} · {{ form.channel }}</strong>
+              </div>
+            </div>
           </div>
-          <div class="empty-title">准备生成可核算毛利的门店促销方案</div>
-          <div class="empty-desc">在左侧选择当前门店商品、营销目标与渠道，系统将自动计算不亏本底价与明星品组合毛利</div>
+
+          <!-- 三步确定性核算 + AI 文案工作流预览 -->
+          <div class="workflow-preview">
+            <div class="workflow-step">
+              <span class="step-num num-tabular">01</span>
+              <div>
+                <div class="step-title">成本与毛利红线锁底</div>
+                <div class="step-desc">按门店真实售价与成本确定性核算保底价，守住 {{ storeMarginThreshold }}% 利润红线绝不亏本。</div>
+              </div>
+            </div>
+            <div class="workflow-step">
+              <span class="step-num num-tabular">02</span>
+              <div>
+                <div class="step-title">招牌菜风味搭档匹配</div>
+                <div class="step-desc">结合门店连带共购数据与华为云大模型推荐 3 组高毛利搭档，支持一键切换对比。</div>
+              </div>
+            </div>
+            <div class="workflow-step">
+              <span class="step-num num-tabular">03</span>
+              <div>
+                <div class="step-title">{{ form.channel }}专属文案输出</div>
+                <div class="step-desc">大模型只写贴合渠道语境的发布文案，绝不篡改任何定价与成本数字。</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="empty-actions">
+            <button
+              type="button"
+              class="btn-ink"
+              :disabled="generating || !form.skuCode"
+              @click="handleGenerate"
+            >
+              {{ generating ? '正在核算并生成...' : '立即生成当前商品促销方案' }}
+            </button>
+            <button
+              v-if="historyList.length > 0"
+              type="button"
+              class="btn-ghost"
+              @click="openHistoryDetail(historyList[0])"
+            >
+              查看最近一条历史方案
+            </button>
+          </div>
         </div>
       </section>
     </div>
@@ -521,6 +599,23 @@ const anchorCandidates = computed(() => {
   return products.value.filter((p) => p.skuCode !== form.skuCode)
 })
 
+// 左侧当前选中目标商品的实时毛利预演摘要（供右侧未生成状态联动展示）
+const selectedProductSummary = computed(() => {
+  const target = products.value.find((p) => p.skuCode === form.skuCode)
+  if (!target) return null
+  const unitPrice = Number(target.unitPrice || 0)
+  const unitCost = Number(target.unitCost || 0)
+  const marginPct = unitPrice > 0 ? ((unitPrice - unitCost) / unitPrice) * 100 : 0
+  return {
+    skuCode: target.skuCode,
+    productName: target.productName,
+    unitPrice,
+    unitCost,
+    marginPct,
+    belowRedline: marginPct < storeMarginThreshold.value
+  }
+})
+
 // 后端返回的多风格备选搭档列表（供店长一键切换）
 const bundleAlternatives = computed(() => {
   const opts = currentResult.value?.pricingBreakdown?.bundleOptions
@@ -712,9 +807,19 @@ onMounted(() => {
   gap: 18px;
 }
 
+/* 未生成方案时让右侧预演卡片与左侧配置卡严格等高对齐，消除右下角大空洞 */
+.marketing-grid.is-empty {
+  align-items: stretch;
+}
+
+.marketing-grid.is-empty .preview-card {
+  display: flex;
+  flex-direction: column;
+}
+
 .config-card {
   position: sticky;
-  top: 18px;
+  top: 78px;
 }
 
 .seg-group {
@@ -1126,36 +1231,145 @@ onMounted(() => {
 }
 
 .empty-preview {
-  padding: 56px 20px;
-  text-align: center;
+  flex: 1;
   display: flex;
   flex-direction: column;
-  align-items: center;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 6px 0 4px;
 }
 
-.empty-icon {
-  width: 58px;
-  height: 58px;
-  border-radius: 16px;
-  margin-bottom: 12px;
+.precheck-panel {
+  padding: 16px 18px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95);
+}
+
+.precheck-head {
   display: flex;
   align-items: center;
-  justify-content: center;
-  background: linear-gradient(145deg, rgba(255, 255, 255, 0.9), rgba(237, 233, 254, 0.8));
-  border: 1px solid rgba(255, 255, 255, 0.9);
-  box-shadow: 0 8px 20px rgba(139, 92, 246, 0.15);
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-bottom: 14px;
 }
 
-.empty-title {
-  font-size: 16px;
+.precheck-name-wrap {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.precheck-kicker {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--ink-muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(37, 99, 235, 0.08);
+  color: #1d4ed8;
+}
+
+.precheck-name {
+  font-size: 15px;
+  font-weight: 800;
+  color: var(--ink-primary);
+}
+
+.precheck-sku {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.precheck-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.precheck-tile {
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: rgba(248, 250, 252, 0.8);
+  border: 1px solid var(--border-hairline);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.precheck-tile span {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.precheck-tile strong {
+  font-size: 14px;
   font-weight: 700;
   color: var(--ink-primary);
 }
 
-.empty-desc {
-  margin-top: 6px;
+.workflow-preview {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.workflow-step {
+  padding: 14px 15px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  display: flex;
+  align-items: flex-start;
+  gap: 11px;
+}
+
+.step-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 8px;
+  background: rgba(139, 92, 246, 0.12);
+  color: #6d28d9;
+  font-size: 12px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.step-title {
   font-size: 13px;
-  color: var(--ink-muted);
+  font-weight: 700;
+  color: var(--ink-primary);
+  margin-bottom: 4px;
+}
+
+.step-desc {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+
+.empty-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding-top: 2px;
+}
+
+@media (max-width: 1280px) {
+  .precheck-metrics {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .workflow-preview {
+    grid-template-columns: 1fr;
+  }
 }
 
 @media (max-width: 1080px) {

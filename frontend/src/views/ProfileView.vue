@@ -63,86 +63,198 @@
       </button>
     </div>
 
-    <!-- Tab 1：个人资料 -->
-    <section v-if="activeTab === 'profile'" class="surface-card form-card">
-      <div class="block-header">
-        <div>
-          <div class="block-title">编辑个人资料</div>
-          <div class="block-subtitle">修改后的昵称与角色会同步展示在左侧门店工作台</div>
+    <!-- Tab 1：个人资料（左右双栏：左侧编辑表单 + 右侧实时工作台名片预览，消除宽屏大面积留白） -->
+    <section v-if="activeTab === 'profile'" class="settings-split-grid">
+      <div class="surface-card form-card">
+        <div class="block-header">
+          <div>
+            <div class="block-title">编辑个人资料</div>
+            <div class="block-subtitle">修改后的昵称、头像与角色会实时同步至左侧工作台</div>
+          </div>
         </div>
+
+        <el-form label-position="top" class="settings-form">
+          <el-form-item label="餐饮主题头像">
+            <div class="inline-avatar-grid">
+              <button
+                v-for="item in AVATAR_PRESETS"
+                :key="item.key"
+                type="button"
+                class="avatar-choice"
+                :class="{ 'is-selected': profileForm.avatarKey === item.key }"
+                @click="profileForm.avatarKey = item.key"
+              >
+                <span class="avatar-choice-thumb">
+                  <img :src="item.url" :alt="item.label" />
+                </span>
+                <span class="avatar-choice-name">{{ item.label }}</span>
+              </button>
+            </div>
+          </el-form-item>
+
+          <div class="two-col">
+            <el-form-item label="展示昵称">
+              <el-input v-model="profileForm.nickname" placeholder="请输入昵称" />
+            </el-form-item>
+            <el-form-item label="职位角色">
+              <el-input v-model="profileForm.role" placeholder="如：门店老板 / 区域运营总监" />
+            </el-form-item>
+          </div>
+
+          <div class="two-col">
+            <el-form-item label="联系电话">
+              <el-input v-model="profileForm.phone" placeholder="手机号" />
+            </el-form-item>
+            <el-form-item label="电子邮箱">
+              <el-input v-model="profileForm.email" placeholder="邮箱地址" />
+            </el-form-item>
+          </div>
+
+          <el-form-item label="个人简介">
+            <el-input v-model="profileForm.bio" type="textarea" :rows="3" placeholder="介绍一下您的门店经营方向" />
+          </el-form-item>
+
+          <button type="button" class="btn-ink" :disabled="savingProfile" @click="saveProfile">
+            {{ savingProfile ? '保存中...' : '保存个人资料' }}
+          </button>
+        </el-form>
       </div>
 
-      <el-form label-position="top" class="narrow-form">
-        <el-form-item label="餐饮主题头像">
-          <div class="inline-avatar-grid">
-            <button
-              v-for="item in AVATAR_PRESETS"
-              :key="item.key"
-              type="button"
-              class="avatar-choice"
-              :class="{ 'is-selected': profileForm.avatarKey === item.key }"
-              @click="profileForm.avatarKey = item.key"
-            >
-              <span class="avatar-choice-thumb">
-                <img :src="item.url" :alt="item.label" />
-              </span>
-              <span class="avatar-choice-name">{{ item.label }}</span>
-            </button>
+      <!-- 右侧：实时工作台名片预览与账号概览 -->
+      <aside class="surface-card side-preview-card">
+        <div class="block-header">
+          <div>
+            <div class="block-title">工作台名片实时预览</div>
+            <div class="block-subtitle">保存后即刻生效于顶部横幅与左侧导航</div>
           </div>
-        </el-form-item>
-
-        <div class="two-col">
-          <el-form-item label="展示昵称">
-            <el-input v-model="profileForm.nickname" placeholder="请输入昵称" />
-          </el-form-item>
-          <el-form-item label="职位角色">
-            <el-input v-model="profileForm.role" placeholder="如：门店老板 / 区域运营总监" />
-          </el-form-item>
+          <span class="pill-badge pill-green">实时同步</span>
         </div>
 
-        <div class="two-col">
-          <el-form-item label="联系电话">
-            <el-input v-model="profileForm.phone" placeholder="手机号" />
-          </el-form-item>
-          <el-form-item label="电子邮箱">
-            <el-input v-model="profileForm.email" placeholder="邮箱地址" />
-          </el-form-item>
+        <div class="live-id-card">
+          <div class="live-id-top">
+            <img :src="previewAvatarUrl" alt="预览头像" class="live-id-avatar" />
+            <div class="live-id-text">
+              <div class="live-id-name-row">
+                <strong>{{ profileForm.nickname || profile.username || '门店主理人' }}</strong>
+                <span class="pill-badge pill-lavender">{{ profileForm.role || '门店老板' }}</span>
+              </div>
+              <div class="live-id-account">登录账号：{{ profile.username || '-' }}</div>
+            </div>
+          </div>
+          <p class="live-id-bio">
+            {{ profileForm.bio || '用 AI 经营副驾精细化管理每一家门店的营收、毛利与备货。' }}
+          </p>
         </div>
 
-        <el-form-item label="个人简介">
-          <el-input v-model="profileForm.bio" type="textarea" :rows="3" placeholder="介绍一下您的门店经营方向" />
-        </el-form-item>
-
-        <button type="button" class="btn-ink" :disabled="savingProfile" @click="saveProfile">
-          {{ savingProfile ? '保存中...' : '保存个人资料' }}
-        </button>
-      </el-form>
+        <div class="side-kv-list">
+          <div class="side-kv-row">
+            <span>当前操作门店</span>
+            <strong>{{ currentStore?.storeName || '未选择门店' }}</strong>
+          </div>
+          <div class="side-kv-row">
+            <span>门店业态</span>
+            <strong>{{ currentStore?.industryType || '-' }}</strong>
+          </div>
+          <div class="side-kv-row">
+            <span>名下在营门店</span>
+            <strong class="num-tabular">{{ stores.length }} 家</strong>
+          </div>
+          <div class="side-kv-row">
+            <span>累计 AI 副驾分析</span>
+            <strong class="num-tabular text-blue">{{ profile.totalAiQuestions ?? 0 }} 次</strong>
+          </div>
+          <div class="side-kv-row">
+            <span>联系方式</span>
+            <strong class="num-tabular">{{ profileForm.phone || '未填写' }}</strong>
+          </div>
+          <div class="side-kv-row">
+            <span>联系邮箱</span>
+            <strong>{{ profileForm.email || '未填写' }}</strong>
+          </div>
+        </div>
+      </aside>
     </section>
 
-    <!-- Tab 2：安全设置 -->
-    <section v-else-if="activeTab === 'security'" class="surface-card form-card">
-      <div class="block-header">
-        <div>
-          <div class="block-title">修改登录密码</div>
-          <div class="block-subtitle">密码采用 BCrypt 强哈希存储，修改后下次登录请使用新密码</div>
+    <!-- Tab 2：安全设置（左右双栏：左侧改密表单 + 右侧账号与数据安全防线概览） -->
+    <section v-else-if="activeTab === 'security'" class="settings-split-grid">
+      <div class="surface-card form-card">
+        <div class="block-header">
+          <div>
+            <div class="block-title">修改登录密码</div>
+            <div class="block-subtitle">密码采用 BCrypt 强哈希存储，修改后旧登录会话将自动失效</div>
+          </div>
         </div>
+
+        <el-form label-position="top" class="settings-form">
+          <el-form-item label="当前密码">
+            <el-input v-model="pwdForm.oldPassword" type="password" show-password placeholder="请输入原密码" />
+          </el-form-item>
+          <el-form-item label="新密码（至少 6 位，建议包含字母与数字）">
+            <el-input v-model="pwdForm.newPassword" type="password" show-password placeholder="请输入新密码" />
+            <div v-if="pwdForm.newPassword" class="pwd-strength-row">
+              <div class="pwd-strength-track">
+                <div
+                  class="pwd-strength-fill"
+                  :class="passwordStrength.cls"
+                  :style="{ width: passwordStrength.width }"
+                ></div>
+              </div>
+              <span class="pwd-strength-text" :class="passwordStrength.cls">
+                强度：{{ passwordStrength.label }}
+              </span>
+            </div>
+          </el-form-item>
+          <el-form-item label="确认新密码">
+            <el-input v-model="pwdForm.confirmPassword" type="password" show-password placeholder="再次输入新密码" />
+          </el-form-item>
+
+          <button type="button" class="btn-ink" :disabled="savingPwd" @click="handleChangePassword">
+            {{ savingPwd ? '提交中...' : '确认修改密码' }}
+          </button>
+        </el-form>
       </div>
 
-      <el-form label-position="top" class="narrow-form">
-        <el-form-item label="当前密码">
-          <el-input v-model="pwdForm.oldPassword" type="password" show-password placeholder="请输入原密码" />
-        </el-form-item>
-        <el-form-item label="新密码（至少 6 位）">
-          <el-input v-model="pwdForm.newPassword" type="password" show-password placeholder="请输入新密码" />
-        </el-form-item>
-        <el-form-item label="确认新密码">
-          <el-input v-model="pwdForm.confirmPassword" type="password" show-password placeholder="再次输入新密码" />
-        </el-form-item>
+      <!-- 右侧：账号与多租户安全防线说明 -->
+      <aside class="surface-card side-preview-card">
+        <div class="block-header">
+          <div>
+            <div class="block-title">账号与数据安全防线</div>
+            <div class="block-subtitle">保障门店经营账单与大模型分析全程可控</div>
+          </div>
+          <span class="pill-badge pill-green">防护已开启</span>
+        </div>
 
-        <button type="button" class="btn-ink" :disabled="savingPwd" @click="handleChangePassword">
-          {{ savingPwd ? '提交中...' : '确认修改密码' }}
-        </button>
-      </el-form>
+        <div class="security-list">
+          <div class="security-item">
+            <span class="sec-badge sec-green">✓</span>
+            <div>
+              <div class="sec-title">BCrypt 不可逆加盐哈希</div>
+              <div class="sec-desc">登录密码不存明文，服务端校验全程隔离于数据库层之外。</div>
+            </div>
+          </div>
+          <div class="security-item">
+            <span class="sec-badge sec-blue">✓</span>
+            <div>
+              <div class="sec-title">JWT 令牌版本号防重放</div>
+              <div class="sec-desc">修改密码后会立即递增令牌版本号，其他设备的历史 Token 自动失效。</div>
+            </div>
+          </div>
+          <div class="security-item">
+            <span class="sec-badge sec-purple">✓</span>
+            <div>
+              <div class="sec-title">多门店租户级数据隔离</div>
+              <div class="sec-desc">所有查询、备货与营销方案均按当前账号归属门店强制校验 `store_id`。</div>
+            </div>
+          </div>
+          <div class="security-item">
+            <span class="sec-badge sec-green">✓</span>
+            <div>
+              <div class="sec-title">AI 问数只读 SQL 沙箱</div>
+              <div class="sec-desc">大模型生成的 SQL 仅允许只读查询并受 5 秒超时熔断保护，杜绝误删改。</div>
+            </div>
+          </div>
+        </div>
+      </aside>
     </section>
 
     <!-- Tab 3：我的门店管理 -->
@@ -341,6 +453,25 @@ const savingAvatar = ref(false)
 const currentAvatarUrl = computed(() =>
   resolveUserAvatarUrl(profile.value?.avatarKey ?? authState.user?.avatarKey, currentStore.value?.industryType)
 )
+
+// 右侧名片实时预览头像（跟随表单选择即时变化，无需先点保存）
+const previewAvatarUrl = computed(() =>
+  resolveUserAvatarUrl(profileForm.avatarKey, currentStore.value?.industryType)
+)
+
+// 新密码实时强度评估（仅供用户改密参考）
+const passwordStrength = computed(() => {
+  const pwd = pwdForm.newPassword || ''
+  let score = 0
+  if (pwd.length >= 6) score += 1
+  if (pwd.length >= 10) score += 1
+  if (/[a-z]/.test(pwd) && /[A-Z]/.test(pwd)) score += 1
+  if (/\d/.test(pwd)) score += 1
+  if (/[^a-zA-Z0-9]/.test(pwd)) score += 1
+  if (score <= 2) return { label: '较弱', width: '34%', cls: 'is-weak' }
+  if (score <= 3) return { label: '中等', width: '68%', cls: 'is-mid' }
+  return { label: '较强', width: '100%', cls: 'is-strong' }
+})
 
 const savingProfile = ref(false)
 const profileForm = reactive({
@@ -697,8 +828,188 @@ onMounted(() => {
   box-shadow: 0 3px 10px rgba(31, 52, 120, 0.08);
 }
 
-.narrow-form {
-  max-width: 640px;
+/* 个人资料与安全设置双栏布局：左侧表单舒展，右侧展示实时预览/安全状态 */
+.settings-split-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.85fr);
+  gap: 18px;
+  align-items: start;
+}
+
+.settings-form {
+  width: 100%;
+}
+
+.side-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.live-id-card {
+  padding: 18px;
+  border-radius: 15px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.88), rgba(237, 233, 254, 0.55));
+  border: 1px solid rgba(255, 255, 255, 0.9);
+  box-shadow: 0 8px 22px rgba(31, 52, 120, 0.06);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.live-id-top {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.live-id-avatar {
+  width: 58px;
+  height: 58px;
+  border-radius: 16px;
+  object-fit: cover;
+  border: 2px solid #ffffff;
+  box-shadow: 0 6px 16px rgba(37, 99, 235, 0.16);
+  flex-shrink: 0;
+}
+
+.live-id-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.live-id-name-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 16px;
+  font-weight: 800;
+  color: var(--ink-primary);
+}
+
+.live-id-account {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.live-id-bio {
+  font-size: 12.5px;
+  color: var(--ink-secondary);
+  line-height: 1.6;
+}
+
+.side-kv-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.78);
+}
+
+.side-kv-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  font-size: 12.5px;
+}
+
+.side-kv-row span {
+  color: var(--ink-muted);
+}
+
+.side-kv-row strong {
+  color: var(--ink-primary);
+  font-weight: 600;
+  text-align: right;
+  word-break: break-all;
+}
+
+.pwd-strength-row {
+  width: 100%;
+  margin-top: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.pwd-strength-track {
+  flex: 1;
+  height: 6px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.08);
+  overflow: hidden;
+}
+
+.pwd-strength-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.2s ease, background-color 0.2s ease;
+}
+
+.pwd-strength-fill.is-weak { background: #ef4444; }
+.pwd-strength-fill.is-mid { background: #f59e0b; }
+.pwd-strength-fill.is-strong { background: #16a34a; }
+
+.pwd-strength-text {
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.pwd-strength-text.is-weak { color: #dc2626; }
+.pwd-strength-text.is-mid { color: #d97706; }
+.pwd-strength-text.is-strong { color: #15803d; }
+
+.security-list {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.security-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 13px 14px;
+  border-radius: 13px;
+  background: rgba(255, 255, 255, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.8);
+}
+
+.sec-badge {
+  width: 24px;
+  height: 24px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  font-weight: 800;
+  flex-shrink: 0;
+  margin-top: 1px;
+}
+
+.sec-green { background: rgba(220, 252, 231, 0.9); color: #15803d; }
+.sec-blue { background: rgba(219, 234, 254, 0.9); color: #1d4ed8; }
+.sec-purple { background: rgba(237, 233, 254, 0.9); color: #6d28d9; }
+
+.sec-title {
+  font-size: 13px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  margin-bottom: 3px;
+}
+
+.sec-desc {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
 }
 
 .two-col {
@@ -958,6 +1269,7 @@ onMounted(() => {
 }
 
 @media (max-width: 960px) {
+  .settings-split-grid,
   .stores-grid,
   .two-col {
     grid-template-columns: 1fr;

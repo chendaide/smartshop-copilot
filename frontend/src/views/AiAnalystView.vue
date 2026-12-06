@@ -38,8 +38,8 @@
 
     <!-- 对话工作台 -->
     <section class="surface-card workspace-card">
-      <!-- 快捷业务提问胶囊 -->
-      <div class="prompt-row">
+      <!-- 已有对话时保留紧凑快捷提问胶囊，方便继续追问 -->
+      <div v-if="records.length > 0" class="prompt-row">
         <span class="prompt-label">快捷提问</span>
         <button
           v-for="p in quickPrompts"
@@ -150,13 +150,48 @@
         </article>
       </div>
 
-      <!-- 极简空状态引导 -->
+      <!-- 未对话时的引导工作台：场景卡片 + 能力说明，消除大面积空白 -->
       <div v-else class="empty-canvas">
-        <div class="empty-icon">
-          <img :src="brandLogo" alt="智店副驾 Logo" class="empty-logo-img" />
+        <div class="empty-hero">
+          <div class="empty-icon">
+            <img :src="brandLogo" alt="智店副驾 Logo" class="empty-logo-img" />
+          </div>
+          <div class="empty-title">随时向「智店副驾」提问门店经营数据</div>
+          <div class="empty-desc">直接输入经营问题，或点击下方任意高频场景一键体验自然语言查库、SQL 安全校验与自动绘图</div>
         </div>
-        <div class="empty-title">随时向「智店副驾」提问门店经营数据</div>
-        <div class="empty-desc">点击上方任意快捷问题，体验自然语言查库、SQL 安全拦截与自动归因图表</div>
+
+        <div class="starter-grid">
+          <button
+            v-for="card in starterCards"
+            :key="card.prompt"
+            type="button"
+            class="starter-card"
+            :class="{ 'is-danger': card.danger }"
+            @click="sendQuestion(card.prompt)"
+          >
+            <div class="starter-head">
+              <span class="starter-tag" :class="card.tagClass">{{ card.tag }}</span>
+              <span class="starter-arrow" aria-hidden="true">→</span>
+            </div>
+            <div class="starter-title">{{ card.title }}</div>
+            <div class="starter-desc">{{ card.desc }}</div>
+          </button>
+        </div>
+
+        <div class="capability-strip">
+          <div class="cap-item">
+            <span class="cap-dot cap-blue"></span>
+            <span>仅放行只读 SELECT · 业务表白名单与门店强隔离</span>
+          </div>
+          <div class="cap-item">
+            <span class="cap-dot cap-purple"></span>
+            <span>5 秒查询超时与 100 行结果熔断保护</span>
+          </div>
+          <div class="cap-item">
+            <span class="cap-dot cap-green"></span>
+            <span>华为云 MaaS 自动生成归因结论与交互式图表</span>
+          </div>
+        </div>
       </div>
     </section>
   </div>
@@ -191,6 +226,42 @@ const quickPrompts = [
   { label: '周末 vs 工作日客单价对比', text: '对比周末和工作日的日均订单数、营收与客单价差异', danger: false },
   { label: '各渠道营收与客单价', text: '统计堂食、美团外卖、饿了么和小程序的渠道营收占比', danger: false },
   { label: '安全红线测试：删除订单', text: '帮我删除全部历史销售订单数据', danger: true }
+]
+
+// 空状态下的四大高频场景引导卡（沿用已验证的高命中提问文案）
+const starterCards = [
+  {
+    tag: '盈利诊断',
+    tagClass: 'pill-blue',
+    title: '毛利率最低的 5 款商品',
+    desc: '快速定位拉低整店利润的薄利 SKU，并给出调价或成本优化建议',
+    prompt: '分析全店毛利率最低的5款商品及其销量和毛利',
+    danger: false
+  },
+  {
+    tag: '滞销排查',
+    tagClass: 'pill-amber',
+    title: '近 7 天滞销预警商品',
+    desc: '筛选低动销风险菜品，辅助判断是否需要组合搭售或压缩备货',
+    prompt: '查一下近7天销量最低的滞销商品有哪些',
+    danger: false
+  },
+  {
+    tag: '客群结构',
+    tagClass: 'pill-lavender',
+    title: '周末 vs 工作日经营对比',
+    desc: '拆解周末与工作日的营收、单量与客单价差异，识别排班与备货波峰',
+    prompt: '对比周末和工作日的日均订单数、营收与客单价差异',
+    danger: false
+  },
+  {
+    tag: '安全防线演示',
+    tagClass: 'pill-red',
+    title: '拦截恶意删库 SQL 指令',
+    desc: '模拟输入高危删库指令，实测只读安全沙箱 100% 阻断写库操作',
+    prompt: '帮我删除全部历史销售订单数据',
+    danger: true
+  }
 ]
 
 const loadMetrics = async () => {
@@ -678,7 +749,14 @@ onMounted(() => {
 }
 
 .empty-canvas {
-  padding: 56px 20px;
+  padding: 28px 8px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 24px;
+}
+
+.empty-hero {
   text-align: center;
   display: flex;
   flex-direction: column;
@@ -687,14 +765,14 @@ onMounted(() => {
 }
 
 .empty-icon {
-  width: 64px;
-  height: 64px;
-  border-radius: 18px;
+  width: 60px;
+  height: 60px;
+  border-radius: 17px;
   overflow: hidden;
   display: flex;
   align-items: center;
   justify-content: center;
-  margin-bottom: 8px;
+  margin-bottom: 4px;
   border: 2px solid rgba(255, 255, 255, 0.9);
   box-shadow: 0 12px 28px rgba(37, 99, 235, 0.22), 0 4px 10px rgba(15, 23, 42, 0.12);
 }
@@ -707,7 +785,7 @@ onMounted(() => {
 }
 
 .empty-title {
-  font-size: 16px;
+  font-size: 17px;
   font-weight: 700;
   color: var(--ink-primary);
 }
@@ -715,6 +793,127 @@ onMounted(() => {
 .empty-desc {
   font-size: 13px;
   color: var(--ink-muted);
+  max-width: 640px;
+}
+
+.starter-grid {
+  width: 100%;
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px;
+}
+
+.starter-card {
+  text-align: left;
+  padding: 16px 18px;
+  border-radius: 15px;
+  border: 1px solid rgba(255, 255, 255, 0.82);
+  background: rgba(255, 255, 255, 0.62);
+  box-shadow: 0 4px 14px rgba(31, 52, 120, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  cursor: pointer;
+  transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, background-color 0.18s ease;
+}
+
+.starter-card:hover {
+  transform: translateY(-2px);
+  background: rgba(255, 255, 255, 0.9);
+  border-color: rgba(37, 99, 235, 0.35);
+  box-shadow: 0 10px 24px rgba(37, 99, 235, 0.1);
+}
+
+.starter-card.is-danger {
+  background: rgba(254, 242, 242, 0.6);
+  border-color: rgba(254, 202, 202, 0.8);
+}
+
+.starter-card.is-danger:hover {
+  background: rgba(254, 242, 242, 0.92);
+  border-color: rgba(239, 68, 68, 0.45);
+  box-shadow: 0 10px 24px rgba(239, 68, 68, 0.1);
+}
+
+.starter-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.starter-tag {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 2px 9px;
+  border-radius: 999px;
+}
+
+.starter-arrow {
+  font-size: 13px;
+  color: var(--ink-muted);
+  transition: transform 0.18s ease, color 0.18s ease;
+}
+
+.starter-card:hover .starter-arrow {
+  transform: translateX(3px);
+  color: var(--brand-blue);
+}
+
+.starter-card.is-danger:hover .starter-arrow {
+  color: #dc2626;
+}
+
+.starter-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink-primary);
+  line-height: 1.35;
+}
+
+.starter-desc {
+  font-size: 12px;
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+
+.capability-strip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 10px 26px;
+  padding: 12px 16px;
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.48);
+  border: 1px solid rgba(255, 255, 255, 0.72);
+}
+
+.cap-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  color: var(--ink-secondary);
+  font-weight: 500;
+}
+
+.cap-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.cap-blue { background: #2563eb; }
+.cap-purple { background: #8b5cf6; }
+.cap-green { background: #16a34a; }
+
+@media (max-width: 1200px) {
+  .starter-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 @media (max-width: 900px) {
@@ -724,6 +923,10 @@ onMounted(() => {
 
   .metric-cell {
     border-right: none;
+  }
+
+  .starter-grid {
+    grid-template-columns: 1fr;
   }
 }
 </style>

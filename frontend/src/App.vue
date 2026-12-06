@@ -165,9 +165,10 @@
       </div>
     </aside>
 
-    <!-- 右侧纯净主内容区 -->
+    <!-- 右侧纯净主内容区（统一滚动槽，保证顶栏与正文左右边界严格对齐） -->
     <div class="main-shell">
-      <header class="topbar">
+      <div class="main-inner">
+        <header class="topbar">
         <div class="topbar-left">
           <button class="mobile-menu-btn" type="button" aria-label="展开导航" @click="mobileMenuOpen = !mobileMenuOpen">
             <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
@@ -289,12 +290,13 @@
         </div>
       </header>
 
-      <main class="content-viewport">
-        <div class="content-container">
-          <!-- 仅在已登录态渲染受保护视图；绑定 storeVersion 键以便切换门店时自动刷新 -->
-          <router-view v-if="isAuthenticated" :key="`${route.path}-${authState.storeVersion}`" />
-        </div>
-      </main>
+        <main class="content-viewport">
+          <div class="content-container">
+            <!-- 仅在已登录态渲染受保护视图；绑定 storeVersion 键以便切换门店时自动刷新 -->
+            <router-view v-if="isAuthenticated" :key="`${route.path}-${authState.storeVersion}`" />
+          </div>
+        </main>
+      </div>
     </div>
   </div>
 </template>
@@ -1017,24 +1019,39 @@ onBeforeUnmount(() => {
 .main-shell {
   flex: 1;
   min-width: 0;
+  height: 100%;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scrollbar-gutter: stable;
+  padding-right: 4px;
+}
+
+/* 顶栏与正文共享同一最大宽度（1800px 软上限）与左右边界，消除宽屏留白与错位 */
+.main-inner {
+  width: 100%;
+  max-width: 1800px;
+  margin: 0 auto;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 16px;
 }
 
 .topbar {
+  position: sticky;
+  top: 0;
+  z-index: 25;
   height: 64px;
-  padding: 0 14px 0 18px;
+  padding: 0 16px 0 18px;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 20px;
   border-radius: 20px;
-  background: rgba(255, 255, 255, 0.55);
+  background: rgba(255, 255, 255, 0.78);
   backdrop-filter: blur(24px) saturate(180%);
   -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.75);
-  box-shadow: 0 10px 34px rgba(31, 52, 120, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.85);
+  box-shadow: 0 10px 34px rgba(31, 52, 120, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.95);
   flex-shrink: 0;
 }
 
@@ -1043,7 +1060,7 @@ onBeforeUnmount(() => {
   align-items: center;
   gap: 12px;
   flex: 1;
-  max-width: 500px;
+  max-width: 600px;
 }
 
 .mobile-menu-btn {
@@ -1159,15 +1176,12 @@ onBeforeUnmount(() => {
 }
 
 .content-viewport {
-  flex: 1;
-  overflow-y: auto;
-  padding: 14px 10px 32px;
-  border-radius: 20px;
+  width: 100%;
+  padding: 0 0 32px;
 }
 
 .content-container {
-  max-width: 1360px;
-  margin: 0 auto;
+  width: 100%;
 }
 
 .mobile-mask {
@@ -1211,8 +1225,12 @@ onBeforeUnmount(() => {
     display: none;
   }
 
+  .main-shell {
+    padding-right: 0;
+  }
+
   .content-viewport {
-    padding: 8px 2px 28px;
+    padding: 0 0 28px;
   }
 }
 

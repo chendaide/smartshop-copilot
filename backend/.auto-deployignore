@@ -1,0 +1,7 @@
+# 上传到华为云 ECS 时排除本地私密配置、本地 Maven 缓存与构建产物
+application-local.yml
+application-local.yaml
+application-local.properties
+mvnrepo/
+target/
+*.log
